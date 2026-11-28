@@ -406,84 +406,110 @@ function translateMessageToGemini(m: AnthropicMessage, toolNameById: Map<string,
     if (m.content) parts.push({ text: m.content });
   } else {
     for (const block of m.content) {
-      if (block.type === "text" && "text" in block && typeof block.text === "string") {
-        if (block.text) parts.push({ text: block.text });
-      } else if (block.type === "image") {
-        const src = (block as { source?: unknown }).source as
-          | { type?: string; media_type?: string; data?: string; url?: string }
-          | undefined;
-        if (src && src.type === "base64" && typeof src.data === "string") {
-          parts.push({
-            inlineData: {
-              mimeType: src.media_type ?? "image/png",
-              data: src.data,
-            },
-          });
-        } else if (src && src.type === "url") {
-          // Gemini's inlineData only accepts base64-encoded bytes. URL-sourced
-          // images require the Gemini Files API (upload + fileUri), which this
-          // gateway does not implement. Throw so the dispatcher falls through to
-          // a backend that can handle arbitrary URL images (e.g. Anthropic).
-          throw new Error(
-            "Gemini does not support URL-sourced image blocks without the Files API. " +
-            "Use base64 encoding or route explicitly to Anthropic.",
-          );
-        }
-        // Unknown source type — silently skip; upstream will likely fail on its own.
-      } else if (block.type === "tool_use") {
-        const tu = block as { name: string; input: unknown };
-        const args =
-          typeof tu.input === "object" && tu.input !== null
-            ? (tu.input as Record<string, unknown>)
-            : {};
-        // Gemini 3+ answers 400 when the first replayed call of a model
-        // step has no thought signature. The real one is lost in the
-        // Anthropic format (and other tiers never had one), so send
-        // Google's documented skip value on that first call only.
-        const first = !parts.some((p) => "functionCall" in p);
-        const functionCall = { name: tu.name, args };
-        parts.push(
-          first
-            ? { functionCall, thoughtSignature: REPLAYED_CALL_SIGNATURE }
-            : { functionCall },
-        );
-      } else if (block.type === "tool_result") {
-        const tr = block as { tool_use_id: string; content: unknown };
-        let response: Record<string, unknown>;
-        if (typeof tr.content === "string") {
-          response = { result: tr.content };
-        } else if (Array.isArray(tr.content)) {
-          response = {
-            result: tr.content
-              .map((c) =>
-                typeof c === "object" && c && "text" in c && typeof (c as { text: unknown }).text === "string"
-                  ? (c as { text: string }).text
-                  : "",
-              )
-              .join("\n"),
-          };
-        } else if (tr.content && typeof tr.content === "object") {
-          response = tr.content as Record<string, unknown>;
-        } else {
-          response = {};
-        }
-        // Gemini's functionResponse uses the tool *name*. Look it up
-        // from the prior assistant tool_use blocks; fall back to the id
-        // if we somehow can't find it (the model can still associate
-        // via positional order in that case).
-        const toolName = toolNameById.get(tr.tool_use_id) ?? tr.tool_use_id;
-        parts.push({
-          functionResponse: {
-            name: toolName,
-            response,
-          },
-        });
-      }
+      const part = translateBlockToGemini(block, parts, toolNameById);
+      if (part) parts.push(part);
     }
   }
 
   if (parts.length === 0) return null;
   return { role, parts };
+}
+
+/** One Anthropic content block as a Gemini part, or null to skip it. */
+function translateBlockToGemini(
+  block: AnthropicContentBlock,
+  partsSoFar: GeminiPart[],
+  toolNameById: Map<string, string>,
+): GeminiPart | null {
+  if (block.type === "text" && "text" in block && typeof block.text === "string") {
+    return block.text ? { text: block.text } : null;
+  }
+  if (block.type === "image") return imagePart(block);
+  if (block.type === "tool_use") return functionCallPart(block, partsSoFar);
+  if (block.type === "tool_result") return functionResponsePart(block, toolNameById);
+  return null;
+}
+
+function imagePart(block: AnthropicContentBlock): GeminiPart | null {
+  const src = (block as { source?: unknown }).source as
+    | { type?: string; media_type?: string; data?: string; url?: string }
+    | undefined;
+  if (src && src.type === "base64" && typeof src.data === "string") {
+    return {
+      inlineData: {
+        mimeType: src.media_type ?? "image/png",
+        data: src.data,
+      },
+    };
+  }
+  if (src && src.type === "url") {
+    // Gemini's inlineData only accepts base64-encoded bytes. URL-sourced
+    // images require the Gemini Files API (upload + fileUri), which this
+    // gateway does not implement. Throw so the dispatcher falls through to
+    // a backend that can handle arbitrary URL images (e.g. Anthropic).
+    throw new Error(
+      "Gemini does not support URL-sourced image blocks without the Files API. " +
+      "Use base64 encoding or route explicitly to Anthropic.",
+    );
+  }
+  // Unknown source type — silently skip; upstream will likely fail on its own.
+  return null;
+}
+
+function functionCallPart(
+  block: AnthropicContentBlock,
+  partsSoFar: GeminiPart[],
+): GeminiPart {
+  const tu = block as { name: string; input: unknown };
+  const args =
+    typeof tu.input === "object" && tu.input !== null
+      ? (tu.input as Record<string, unknown>)
+      : {};
+  // Gemini 3+ answers 400 when the first replayed call of a model
+  // step has no thought signature. The real one is lost in the
+  // Anthropic format (and other tiers never had one), so send
+  // Google's documented skip value on that first call only.
+  const first = !partsSoFar.some((p) => "functionCall" in p);
+  const functionCall = { name: tu.name, args };
+  return first
+    ? { functionCall, thoughtSignature: REPLAYED_CALL_SIGNATURE }
+    : { functionCall };
+}
+
+function functionResponsePart(
+  block: AnthropicContentBlock,
+  toolNameById: Map<string, string>,
+): GeminiPart {
+  const tr = block as { tool_use_id: string; content: unknown };
+  // Gemini's functionResponse uses the tool *name*. Look it up
+  // from the prior assistant tool_use blocks; fall back to the id
+  // if we somehow can't find it (the model can still associate
+  // via positional order in that case).
+  const toolName = toolNameById.get(tr.tool_use_id) ?? tr.tool_use_id;
+  return {
+    functionResponse: {
+      name: toolName,
+      response: toolResultResponse(tr.content),
+    },
+  };
+}
+
+function toolResultResponse(content: unknown): Record<string, unknown> {
+  if (typeof content === "string") return { result: content };
+  if (Array.isArray(content)) {
+    return { result: content.map(textOfResultBlock).join("\n") };
+  }
+  if (content && typeof content === "object") {
+    return content as Record<string, unknown>;
+  }
+  return {};
+}
+
+function textOfResultBlock(c: unknown): string {
+  return typeof c === "object" && c && "text" in c &&
+    typeof (c as { text: unknown }).text === "string"
+    ? (c as { text: string }).text
+    : "";
 }
 
 function clampMaxTokens(requested: number): number {
