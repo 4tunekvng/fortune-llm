@@ -42,6 +42,9 @@ import {
   saysSomething,
   sseResponse,
   synthesizeAnthropicSSE,
+  writeApiError,
+  writeMessageEnd,
+  writeUnfinished,
 } from "./sse.js";
 
 export interface AiBinding {
@@ -562,37 +565,20 @@ export function streamWorkersAiAsAnthropic(
       } catch (err) {
         streamError = true;
         console.error("fortune-llm: Workers AI stream failed:", err);
-        writeEvent("error", {
-          type: "error",
-          error: {
-            type: "api_error",
-            message: "Workers AI stream failed",
-          },
-        });
+        writeApiError(writeEvent, "Workers AI stream failed");
       } finally {
         const cut = !sawDone && finishReason === undefined;
         const stopReason = cut ? null : openAIStopReason(finishReason, 0);
         if (!streamError && stopReason === null) {
           // Already streaming, so no other tier can take over: end on an
           // error the caller sees and retries, not on a clean stop.
-          writeEvent("error", {
-            type: "error",
-            error: {
-              type: "api_error",
-              message: `Workers AI did not finish its reply (${
-                finishReason ?? "stream cut off"
-              })`,
-            },
-          });
+          writeUnfinished(writeEvent, "Workers AI", finishReason);
         } else if (!streamError) {
           writeText(ghost.flush());
           writeEvent("content_block_stop", { type: "content_block_stop", index: 0 });
-          writeEvent("message_delta", {
-            type: "message_delta",
-            delta: { stop_reason: stopReason, stop_sequence: null },
-            usage: { output_tokens: outputTokenCount },
+          writeMessageEnd(writeEvent, stopReason, {
+            output_tokens: outputTokenCount,
           });
-          writeEvent("message_stop", { type: "message_stop" });
         }
         try {
           controller.close();

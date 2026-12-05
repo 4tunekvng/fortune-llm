@@ -36,6 +36,44 @@ export function sseEventWriter(
 }
 
 /**
+ * Writes the error event a stream translator ends on when the provider's
+ * stream breaks or stops without finishing, so the caller sees a failure
+ * rather than a clean stop.
+ */
+export function writeApiError(
+  writeEvent: (event: string, data: unknown) => void,
+  message: string,
+): void {
+  writeEvent("error", { type: "error", error: { type: "api_error", message } });
+}
+
+/** The error for a provider stream that closed before its reply finished. */
+export function writeUnfinished(
+  writeEvent: (event: string, data: unknown) => void,
+  label: string,
+  finishReason: string | undefined,
+): void {
+  writeApiError(
+    writeEvent,
+    `${label} did not finish its reply (${finishReason ?? "stream cut off"})`,
+  );
+}
+
+/** Ends a translated stream: the stop reason and usage, then message_stop. */
+export function writeMessageEnd(
+  writeEvent: (event: string, data: unknown) => void,
+  stopReason: string | null,
+  usage: { output_tokens: number; input_tokens?: number },
+): void {
+  writeEvent("message_delta", {
+    type: "message_delta",
+    delta: { stop_reason: stopReason, stop_sequence: null },
+    usage,
+  });
+  writeEvent("message_stop", { type: "message_stop" });
+}
+
+/**
  * Wraps a stream translator's writer so an upstream frame that writes
  * nothing (reasoning the translator drops, a tool call still being built)
  * still shows the stream is alive, with at most one Anthropic `ping` per
