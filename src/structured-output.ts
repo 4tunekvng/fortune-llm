@@ -43,7 +43,7 @@ export interface OutputJsonSchemaFormat {
   name?: string;
 }
 
-export interface OutputConfigOnRequest {
+interface OutputConfigOnRequest {
   format?: OutputJsonSchemaFormat;
 }
 

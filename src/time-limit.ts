@@ -41,7 +41,7 @@
 
 import type { BackendKind } from "./route.js";
 
-export const DEFAULT_CHAIN_TIME_LIMIT_MS = 80_000;
+const DEFAULT_CHAIN_TIME_LIMIT_MS = 80_000;
 const FAST_TIER_BASE_MS = 10_000;
 const FAST_TIER_MS_PER_TOKEN = 5;
 const FAST_TIERS: ReadonlySet<BackendKind> = new Set<BackendKind>([
