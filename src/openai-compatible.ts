@@ -44,6 +44,9 @@ import {
   sseEventWriter,
   sseResponse,
   synthesizeAnthropicSSE,
+  writeApiError,
+  writeMessageEnd,
+  writeUnfinished,
 } from "./sse.js";
 
 /**
@@ -366,13 +369,7 @@ export function streamOpenAIAsAnthropic(
         });
       } catch {
         streamError = true;
-        writeEvent("error", {
-          type: "error",
-          error: {
-            type: "api_error",
-            message: `${providerLabel} stream failed`,
-          },
-        });
+        writeApiError(writeEvent, `${providerLabel} stream failed`);
       } finally {
         const cut = !sawDone && finishReason === undefined;
         const toolCalls = emittedToolUse ? 1 : 0;
@@ -380,15 +377,7 @@ export function streamOpenAIAsAnthropic(
         if (!streamError && stopReason === null) {
           // Already streaming, so no other tier can take over: end on an
           // error the caller sees and retries, not on a clean stop.
-          writeEvent("error", {
-            type: "error",
-            error: {
-              type: "api_error",
-              message: `${providerLabel} did not finish its reply (${
-                finishReason ?? "stream cut off"
-              })`,
-            },
-          });
+          writeUnfinished(writeEvent, providerLabel, finishReason);
         } else if (!streamError) {
           // Close any open blocks.
           for (const state of toolByIndex.values()) {
@@ -396,12 +385,10 @@ export function streamOpenAIAsAnthropic(
           }
           closeTextBlock();
 
-          writeEvent("message_delta", {
-            type: "message_delta",
-            delta: { stop_reason: stopReason, stop_sequence: null },
-            usage: { output_tokens: outputTokens, input_tokens: inputTokens },
+          writeMessageEnd(writeEvent, stopReason, {
+            output_tokens: outputTokens,
+            input_tokens: inputTokens,
           });
-          writeEvent("message_stop", { type: "message_stop" });
         }
         try {
           controller.close();

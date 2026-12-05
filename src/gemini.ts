@@ -37,6 +37,9 @@ import {
   sseResponse,
   saysSomething,
   synthesizeAnthropicSSE,
+  writeApiError,
+  writeMessageEnd,
+  writeUnfinished,
 } from "./sse.js";
 
 const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta";
@@ -873,13 +876,7 @@ export function streamGeminiAsAnthropic(
         });
       } catch {
         streamError = true;
-        writeEvent("error", {
-          type: "error",
-          error: {
-            type: "api_error",
-            message: "Gemini stream failed",
-          },
-        });
+        writeApiError(writeEvent, "Gemini stream failed");
       } finally {
         // Google documents an empty finishReason as "the model has not
         // stopped generating", so a stream that closes without one was cut.
@@ -887,15 +884,7 @@ export function streamGeminiAsAnthropic(
         if (!streamError && (cut || unfinished(finishReason))) {
           // Already streaming, so no other tier can take over: end on an
           // error the caller sees and retries, not on a clean stop.
-          writeEvent("error", {
-            type: "error",
-            error: {
-              type: "api_error",
-              message: `Gemini did not finish its reply (${
-                finishReason ?? "stream cut off"
-              })`,
-            },
-          });
+          writeUnfinished(writeEvent, "Gemini", finishReason);
         } else if (!streamError) {
           closeCurrentBlock();
           let stopReason: AnthropicStopReason = "end_turn";
@@ -907,12 +896,10 @@ export function streamGeminiAsAnthropic(
           // tool and re-loop; mis-reporting end_turn here causes the
           // chat to silently stall after a tool call.
           if (emittedToolUse) stopReason = "tool_use";
-          writeEvent("message_delta", {
-            type: "message_delta",
-            delta: { stop_reason: stopReason, stop_sequence: null },
-            usage: { output_tokens: outputTokens, input_tokens: inputTokens },
+          writeMessageEnd(writeEvent, stopReason, {
+            output_tokens: outputTokens,
+            input_tokens: inputTokens,
           });
-          writeEvent("message_stop", { type: "message_stop" });
         }
         try {
           controller.close();
