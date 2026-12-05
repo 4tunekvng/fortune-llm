@@ -752,47 +752,9 @@ export function geminiToAnthropicMessage(
   modelLabel: string,
 ): AnthropicMessageResponse {
   const candidate = result.candidates?.[0];
-  const parts = candidate?.content?.parts ?? [];
-
-  const content: AnthropicResponseContentBlock[] = [];
-  let textBuf = "";
-  let hasToolCall = false;
-
-  for (const part of parts) {
-    if ("text" in part && typeof part.text === "string") {
-      textBuf += part.text;
-    } else if ("functionCall" in part) {
-      if (textBuf) {
-        content.push({ type: "text", text: textBuf });
-        textBuf = "";
-      }
-      const fc = part.functionCall;
-      content.push({
-        type: "tool_use",
-        id: `toolu_${randomId()}`,
-        name: fc.name,
-        input: fc.args ?? {},
-      });
-      hasToolCall = true;
-    }
-  }
-  if (textBuf) {
-    content.push({ type: "text", text: textBuf });
-  }
-  if (content.length === 0) {
-    content.push({ type: "text", text: "" });
-  }
-
-  let stopReason: AnthropicStopReason = "end_turn";
-  if (hasToolCall) {
-    stopReason = "tool_use";
-  } else if (candidate?.finishReason === "MAX_TOKENS") {
-    stopReason = "max_tokens";
-  } else if (candidate?.finishReason === "STOP_SEQUENCE") {
-    stopReason = "stop_sequence";
-  } else if (candidate?.finishReason === "STOP" || candidate?.finishReason === undefined) {
-    stopReason = "end_turn";
-  }
+  const content = geminiPartsToContent(candidate?.content?.parts ?? []);
+  const hasToolCall = content.some((block) => block.type === "tool_use");
+  if (content.length === 0) content.push({ type: "text", text: "" });
 
   return {
     id: `msg_gm_${randomId()}`,
@@ -800,13 +762,54 @@ export function geminiToAnthropicMessage(
     role: "assistant",
     model: modelLabel,
     content,
-    stop_reason: stopReason,
+    stop_reason: geminiStopReason(hasToolCall, candidate?.finishReason),
     stop_sequence: null,
     usage: {
       input_tokens: result.usageMetadata?.promptTokenCount ?? 0,
       output_tokens: result.usageMetadata?.candidatesTokenCount ?? 0,
     },
   };
+}
+
+/**
+ * Gemini's parts as Anthropic blocks: adjacent text runs join into one
+ * text block, and each function call becomes a tool_use block.
+ */
+function geminiPartsToContent(
+  parts: GeminiPart[],
+): AnthropicResponseContentBlock[] {
+  const content: AnthropicResponseContentBlock[] = [];
+  let textBuf = "";
+  const flushText = () => {
+    if (textBuf) content.push({ type: "text", text: textBuf });
+    textBuf = "";
+  };
+  for (const part of parts) {
+    if ("text" in part && typeof part.text === "string") {
+      textBuf += part.text;
+    } else if ("functionCall" in part) {
+      flushText();
+      content.push({
+        type: "tool_use",
+        id: `toolu_${randomId()}`,
+        name: part.functionCall.name,
+        input: part.functionCall.args ?? {},
+      });
+    }
+  }
+  flushText();
+  return content;
+}
+
+/** A tool call wins; otherwise Gemini's finish reason, end_turn if unknown. */
+function geminiStopReason(
+  hasToolCall: boolean,
+  finishReason: string | undefined,
+): AnthropicStopReason {
+  if (hasToolCall) return "tool_use";
+  if (finishReason === "MAX_TOKENS") return "max_tokens";
+  if (finishReason === "STOP_SEQUENCE") return "stop_sequence";
+  return "end_turn";
 }
 
 /**
