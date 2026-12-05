@@ -50,7 +50,7 @@ export type StatsEvent =
   | { kind: "tier_ok"; tier: BackendKind }
   | { kind: "tier_fail"; tier: BackendKind };
 
-export interface ConsumerStats {
+interface ConsumerStats {
   totals: {
     requests: number;
     cache_hits: number;

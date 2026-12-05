@@ -203,7 +203,7 @@ export type GeminiPart =
     }
   | { functionResponse: { name: string; response: Record<string, unknown> } };
 
-export interface GeminiFunctionDeclaration {
+interface GeminiFunctionDeclaration {
   name: string;
   description?: string;
   parameters: Record<string, unknown>;
