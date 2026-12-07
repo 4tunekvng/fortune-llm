@@ -65,7 +65,7 @@ import { holdUntilFirstWords } from "./stream-gate.js";
 import { extractOutputSchema } from "./structured-output.js";
 import { schemaMismatch } from "./schema-check.js";
 import { RequestShapeError } from "./upstream-error.js";
-import { resolveProviderKey, type ByokProvider } from "./byok.js";
+import { resolveProviderKey, usesCallerKey, type ByokProvider } from "./byok.js";
 import {
   callerDeadline,
   chainBudgetMs,
@@ -856,7 +856,7 @@ async function tripOnQuota(
   if (tier === "anthropic") return;
   // A BYOK request exhausting the caller's own donated key must not
   // disable this tier for all other users on the shared gateway pool.
-  if (request.headers.get(`x-fortune-byok-${tier}`)) return;
+  if (usesCallerKey(request.headers, tier)) return;
   // Nor may one Gemini model a caller pinned by name: the others still answer.
   const geminiDefault = env.DEFAULT_GEMINI_MODEL ?? DEFAULT_GEMINI_MODEL;
   if (tier === "gemini" && pinnedGeminiModel(geminiDefault, env.GEMINI_FALLBACK_MODELS, parsed.model)) return;

@@ -227,6 +227,22 @@ describe("runChain through the fetch handler", () => {
     expect((await getCircuitState("groq", kv as never)).open).toBe(false);
   });
 
+  it("still trips the circuit when a malformed caller key fell back to the shared key", async () => {
+    // Arrange
+    groqFails(429, "rate limit reached");
+    const kv = new MapKv();
+
+    // Act
+    await worker.fetch(
+      messagesRequest({}, { "x-fortune-byok-groq": "x" }),
+      makeEnv(kv) as never,
+      ctx as never,
+    );
+
+    // Assert
+    expect((await getCircuitState("groq", kv as never)).open).toBe(true);
+  });
+
   it("answers 503 naming every tier once the whole chain fails", async () => {
     // Arrange
     groqFails(500, "boom");

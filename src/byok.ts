@@ -61,6 +61,16 @@ export function extractByokKey(headers: Headers, provider: ByokProvider): string
 }
 
 /**
+ * Whether this request calls `tier` with the caller's own key: a valid
+ * header by the same test resolveProviderKey uses, on a tier that takes
+ * one (Workers AI has no key). A malformed header falls back to the shared
+ * key, so it counts as no caller key.
+ */
+export function usesCallerKey(headers: Headers, tier: string): boolean {
+  return tier !== "workers-ai" && extractByokKey(headers, tier as ByokProvider) !== null;
+}
+
+/**
  * Resolve the effective key for a provider on this request: BYOK
  * header wins, falls back to the gateway's shared key. Returns null
  * if neither source has a key — caller should throw a "not configured"
