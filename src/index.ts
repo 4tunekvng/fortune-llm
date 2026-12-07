@@ -616,8 +616,9 @@ async function runChain(
 
     // Skip tiers whose circuit is open. Anthropic is never circuit-
     // gated — it's opt-in and paid; if the user explicitly asked for
-    // it, give it through regardless.
-    if (tier !== "anthropic") {
+    // it, give it through regardless. A circuit trips only on the shared
+    // key's failures (tripOnQuota), so a caller's own key still goes.
+    if (tier !== "anthropic" && !usesCallerKey(request.headers, tier)) {
       const state: CircuitState = await getCircuitState(tier, env.CIRCUIT);
       if (state.open && typeof state.until === "number") {
         skipped.push({ tier, until: state.until });

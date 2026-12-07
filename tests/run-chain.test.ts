@@ -243,6 +243,32 @@ describe("runChain through the fetch handler", () => {
     expect((await getCircuitState("groq", kv as never)).open).toBe(true);
   });
 
+  it("tries a caller's own key while the shared key's circuit is open", async () => {
+    // Arrange
+    const kv = new MapKv();
+    await tripCircuit("groq", kv as never, 3_600_000, "shared key out of quota");
+    const fetchSpy = vi.fn(async () => Response.json({
+      id: "x", model: "llama", choices: [{ index: 0, finish_reason: "stop",
+        message: { role: "assistant", content: "hi from your key" } }],
+      usage: { prompt_tokens: 1, completion_tokens: 1 },
+    }));
+    vi.stubGlobal("fetch", fetchSpy);
+
+    // Act
+    const resp = await worker.fetch(
+      messagesRequest(
+        { metadata: { fortune_route: "groq" } },
+        { "x-fortune-byok-groq": "gsk_caller_key_123" },
+      ),
+      makeEnv(kv) as never,
+      ctx as never,
+    );
+
+    // Assert
+    expect(resp.status).toBe(200);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
   it("answers 503 naming every tier once the whole chain fails", async () => {
     // Arrange
     groqFails(500, "boom");
