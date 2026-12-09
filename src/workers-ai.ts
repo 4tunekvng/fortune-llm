@@ -216,7 +216,9 @@ function translateMessage(m: AnthropicMessage): WorkersAiChatMessage[] {
 
   const textJoined = textBuf.join("\n");
   if (m.role === "assistant") return assistantMessages(textJoined, toolCalls);
-  return [...userMessages(textJoined, imageBuf), ...toolMessages];
+  // A tool message must follow the assistant turn that called it, so a
+  // turn's tool results go before any text it adds (an agent's reminder).
+  return [...toolMessages, ...userMessages(textJoined, imageBuf)];
 }
 
 /** Data URL for base64 sources, the URL itself for URL sources, else null. */

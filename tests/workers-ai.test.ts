@@ -760,7 +760,7 @@ describe("buildWorkersAiInput — message translation edge cases", () => {
     ]);
   });
 
-  it("puts the user text before the tool messages of the same turn", () => {
+  it("puts the tool messages before the user text of the same turn", () => {
     const out = build([
       {
         role: "user",
@@ -772,8 +772,8 @@ describe("buildWorkersAiInput — message translation edge cases", () => {
     ]);
 
     expect(out).toEqual([
-      { role: "user", content: "next" },
       { role: "tool", tool_call_id: "t1", content: "r" },
+      { role: "user", content: "next" },
     ]);
   });
 
