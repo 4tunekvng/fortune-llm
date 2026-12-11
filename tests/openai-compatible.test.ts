@@ -605,6 +605,26 @@ describe("streamOpenAIAsAnthropic", () => {
     expect(text.indexOf('"text":"thou"')).toBeLessThan(toolAt);
   });
 
+  it("stops a tool block before text that follows it opens", async () => {
+    const upstream = upstreamOf([
+      'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1",' +
+        '"function":{"name":"search","arguments":"{}"}}]}}]}',
+      'data: {"choices":[{"index":0,"delta":{"content":"after"}}]}',
+      'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}',
+    ]);
+
+    const reply = streamOpenAIAsAnthropic(upstream, "m", "Groq", "m");
+    const blocks = /"type":"content_block_(start|stop)","index":\d/g;
+    const events = (await reply.text()).match(blocks);
+
+    expect(events).toEqual([
+      '"type":"content_block_start","index":0',
+      '"type":"content_block_stop","index":0',
+      '"type":"content_block_start","index":1',
+      '"type":"content_block_stop","index":1',
+    ]);
+  });
+
   it("opens no text block when the reply is only a tool call", async () => {
     const upstream = upstreamOf([
       'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1",' +

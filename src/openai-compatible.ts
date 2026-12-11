@@ -301,14 +301,28 @@ export function streamOpenAIAsAnthropic(
         id: string;
         name: string;
         argsBuf: string;
+        stopped: boolean;
       }
       const toolByIndex = new Map<number, ToolCallState>();
       // Made at the first reply text, for the model the chunks name.
       let servedModel = requestedModel;
       let ghost: GhostThoughtFilter | null = null;
 
+      // Anthropic streams one block at a time, so text after a tool call
+      // stops the tool blocks before it opens (fortune-llm#72).
+      const stopToolBlocks = () => {
+        for (const state of toolByIndex.values()) {
+          if (state.stopped) continue;
+          state.stopped = true;
+          writeEvent("content_block_stop", {
+            type: "content_block_stop", index: state.blockIndex,
+          });
+        }
+      };
+
       const openTextBlock = () => {
         if (textBlockIndex !== null) return;
+        stopToolBlocks();
         textBlockIndex = nextBlockIndex++;
         writeEvent("content_block_start", {
           type: "content_block_start",
@@ -351,7 +365,9 @@ export function streamOpenAIAsAnthropic(
         closeTextBlock();
         const id = meta.id ?? `toolu_${randomId()}`;
         const name = meta.name ?? "";
-        state = { blockIndex: nextBlockIndex++, id, name, argsBuf: "" };
+        state = {
+          blockIndex: nextBlockIndex++, id, name, argsBuf: "", stopped: false,
+        };
         toolByIndex.set(oaiIndex, state);
         emittedToolUse = true;
         writeEvent("content_block_start", {
@@ -380,9 +396,7 @@ export function streamOpenAIAsAnthropic(
           writeUnfinished(writeEvent, providerLabel, finishReason);
         } else if (!streamError) {
           // Close any open blocks.
-          for (const state of toolByIndex.values()) {
-            writeEvent("content_block_stop", { type: "content_block_stop", index: state.blockIndex });
-          }
+          stopToolBlocks();
           closeTextBlock();
 
           writeMessageEnd(writeEvent, stopReason, {
