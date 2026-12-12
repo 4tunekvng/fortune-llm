@@ -69,22 +69,55 @@ export interface CallGeminiOptions {
   signal?: AbortSignal;
 }
 
+/** The text blocks of an Anthropic system prompt, as Gemini parts. */
+function systemTextParts(
+  system: AnthropicMessagesRequest["system"],
+): Array<{ text: string }> {
+  if (typeof system === "string") return system ? [{ text: system }] : [];
+  if (!Array.isArray(system)) return [];
+  const parts: Array<{ text: string }> = [];
+  for (const block of system as AnthropicContentBlock[]) {
+    if (block.type === "text" && "text" in block && typeof block.text === "string") {
+      parts.push({ text: block.text });
+    }
+  }
+  return parts;
+}
+
+/** Gemini's generationConfig: the token budget and sampling settings. */
+function generationConfigFor(
+  req: AnthropicMessagesRequest,
+  model: string | undefined,
+): GeminiGenerateRequest["generationConfig"] {
+  return {
+    maxOutputTokens: clampMaxTokens(req.max_tokens),
+    // Gemini 2.5's dynamic "thinking" eats from maxOutputTokens. A 200-token
+    // max_tokens budget with thinking on can produce only 4-6 visible output
+    // tokens (we observed network-agent drafts truncating to "Hey Hannah, it's"
+    // with stop_reason=max_tokens). Anthropic-style requests have no thinking
+    // field; consumers expect the full max_tokens budget for the response.
+    // Disable thinking so the gateway is a faithful proxy of max_tokens.
+    // thinkingBudget is a 2.5 setting: newer models (the -latest aliases)
+    // reject it with 400 "invalid argument", so they keep their default.
+    ...(!model || model.startsWith("gemini-2.5")
+      ? { thinkingConfig: { thinkingBudget: 0, includeThoughts: false } }
+      : {}),
+    ...(typeof req.temperature === "number" ? { temperature: req.temperature } : {}),
+    ...(typeof req.top_p === "number" ? { topP: req.top_p } : {}),
+    ...(typeof req.top_k === "number" ? { topK: req.top_k } : {}),
+    ...(Array.isArray(req.stop_sequences) && req.stop_sequences.length > 0
+      ? { stopSequences: req.stop_sequences }
+      : {}),
+  };
+}
+
 /**
  * Build the Gemini generateContent request body from an Anthropic
  * request, including tool declarations, image parts, and tool_use /
  * tool_result history.
  */
 export function buildGeminiInput(req: AnthropicMessagesRequest, model?: string): GeminiGenerateRequest {
-  const systemParts: Array<{ text: string }> = [];
-  if (typeof req.system === "string" && req.system) {
-    systemParts.push({ text: req.system });
-  } else if (Array.isArray(req.system)) {
-    for (const block of req.system as AnthropicContentBlock[]) {
-      if (block.type === "text" && "text" in block && typeof block.text === "string") {
-        systemParts.push({ text: block.text });
-      }
-    }
-  }
+  const systemParts = systemTextParts(req.system);
 
   // Pre-scan: build a tool_use_id → tool_name map across all prior
   // assistant messages so we can attach the right name to each
@@ -100,24 +133,7 @@ export function buildGeminiInput(req: AnthropicMessagesRequest, model?: string):
 
   const out: GeminiGenerateRequest = {
     contents,
-    generationConfig: {
-      maxOutputTokens: clampMaxTokens(req.max_tokens),
-      // Gemini 2.5's dynamic "thinking" eats from maxOutputTokens. A 200-token
-      // max_tokens budget with thinking on can produce only 4-6 visible output
-      // tokens (we observed network-agent drafts truncating to "Hey Hannah, it's"
-      // with stop_reason=max_tokens). Anthropic-style requests have no thinking
-      // field; consumers expect the full max_tokens budget for the response.
-      // Disable thinking so the gateway is a faithful proxy of max_tokens.
-      // thinkingBudget is a 2.5 setting: newer models (the -latest aliases)
-      // reject it with 400 "invalid argument", so they keep their default.
-      ...(!model || model.startsWith("gemini-2.5") ? { thinkingConfig: { thinkingBudget: 0, includeThoughts: false } } : {}),
-      ...(typeof req.temperature === "number" ? { temperature: req.temperature } : {}),
-      ...(typeof req.top_p === "number" ? { topP: req.top_p } : {}),
-      ...(typeof req.top_k === "number" ? { topK: req.top_k } : {}),
-      ...(Array.isArray(req.stop_sequences) && req.stop_sequences.length > 0
-        ? { stopSequences: req.stop_sequences }
-        : {}),
-    },
+    generationConfig: generationConfigFor(req, model),
   };
 
   if (systemParts.length > 0) {
