@@ -30,6 +30,7 @@ import type {
   WorkersAiContentBlock,
   WorkersAiChatResponse,
 } from "./types.js";
+import { providerAnswered } from "./answered.js";
 import { ghostThoughtFilter, stripGhostThought } from "./ghost-thought.js";
 import { extractOutputSchema, outputSchemaToOpenAIResponseFormat } from "./structured-output.js";
 import {
@@ -316,6 +317,7 @@ export async function callWorkersAi(
       nonStreamInput,
       options,
     )) as WorkersAiChatResponse;
+    providerAnswered(signal);
 
     // Tool-silence detection. Opt-in via metadata.fortune_require_tools=true.
     // Gemma 4 26B A4B supports native tool calling, but consumers that need
@@ -354,6 +356,7 @@ export async function callWorkersAi(
   }
 
   const raw = await ai.run(model, input, options);
+  providerAnswered(signal);
   if (wantsStream) {
     if (!(raw instanceof ReadableStream)) {
       throw new Error(`Workers AI did not return a stream for model ${model}`);

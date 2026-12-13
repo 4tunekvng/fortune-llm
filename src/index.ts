@@ -62,6 +62,7 @@ import {
 } from "./cache.js";
 import { saysSomething, synthesizeAnthropicSSE } from "./sse.js";
 import { holdUntilFirstWords } from "./stream-gate.js";
+import { onProviderAnswer } from "./answered.js";
 import { extractOutputSchema } from "./structured-output.js";
 import { schemaMismatch } from "./schema-check.js";
 import { RequestShapeError } from "./upstream-error.js";
@@ -649,7 +650,9 @@ async function runChain(
         effectiveParsed,
         request,
         rawBody,
-        () => answered.push(tier),
+        () => {
+          if (!answered.includes(tier)) answered.push(tier);
+        },
       );
       if (tier === "anthropic") {
         await rejectCappedPaid(resp);
@@ -728,8 +731,9 @@ function invokeTimed(
   onAnswer: () => void,
 ): Promise<Response> {
   if (tier === "anthropic") {
+    // Anthropic's error replies come back as responses, not throws.
     return invokeTier(tier, env, parsed, request, rawBody).then((resp) => {
-      onAnswer();
+      if (resp.ok) onAnswer();
       return resp;
     });
   }
@@ -745,9 +749,8 @@ function invokeTimed(
   return withTimeLimit(
     async (signal) => {
       const both = AbortSignal.any([signal, upstream.signal]);
+      onProviderAnswer(both, onAnswer);
       const resp = await invokeTier(tier, env, parsed, request, rawBody, both);
-      // A provider's error reply throws in invokeTier, so this one answered.
-      onAnswer();
       if (!(resp.headers.get("content-type") ?? "").includes("text/event-stream")) {
         return resp;
       }
@@ -774,7 +777,7 @@ function routeHeaders(
   answered: BackendKind[],
 ): Headers {
   const headers = new Headers(resp.headers);
-  headers.set(ANSWERED_HEADER, answered.join(","));
+  if (answered.length > 0) headers.set(ANSWERED_HEADER, answered.join(","));
   headers.set("x-fortune-llm-route", tier);
   headers.set("x-fortune-llm-chain", chain.tiers.join(","));
   headers.set("x-fortune-llm-reason", chain.reason);

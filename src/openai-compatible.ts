@@ -35,6 +35,7 @@ import {
 } from "./workers-ai.js";
 import { ghostThoughtFilter, type GhostThoughtFilter } from "./ghost-thought.js";
 import { UpstreamError } from "./upstream-error.js";
+import { providerAnswered } from "./answered.js";
 import {
   messageStartEvent,
   parseSseDataLine,
@@ -167,6 +168,7 @@ export async function callOpenAICompatible(
     body: JSON.stringify(httpBody),
     signal: config.signal,
   });
+  if (upstream.ok) providerAnswered(config.signal);
 
   if (!upstream.ok) {
     throw await UpstreamError.from(config.label, upstream);

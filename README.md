@@ -94,6 +94,7 @@ x-fortune-llm-prior-errors:          tier:Label status | …  (only when a tier 
 x-fortune-llm-gemini-keys:           N                       (only when N > 1 keys are configured)
 x-fortune-llm-openrouter-models:     N                       (size of the OpenRouter fallback list)
 x-fortune-llm-skipped:               tier:<ISO>,…            (tiers whose circuit was open)
+x-fortune-llm-answered:              tier,…                  (tiers whose provider answered 2xx, on 503s too)
 x-fortune-llm-cache:                 hit | miss-stored | miss-skip
 x-fortune-llm-cache-age-s:           seconds since the cached entry was written (hits only)
 x-fortune-llm-rate-limit:            count/limit (only on 429 responses)
