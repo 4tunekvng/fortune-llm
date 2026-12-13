@@ -157,3 +157,58 @@ describe("paid Anthropic, whose errors come back as responses", () => {
     ]);
   });
 });
+
+describe("Workers AI, read from its raw response", () => {
+  let reply: () => Response;
+  // Like workerd's binding: the reply unread only when asked for it raw.
+  const run = async (_m: string, _i: unknown, o?: { returnRawResponse?: boolean }) =>
+    o?.returnRawResponse ? reply() : reply().json();
+  const raw = (answer: () => Response) => {
+    reply = answer;
+    return { ...env, TIER_TIME_LIMIT_MS_WORKERS_AI: "200", AI: { run } };
+  };
+
+  it("is named when its body outlasts the time limit", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const req = pinned("workers-ai");
+
+    const pending = worker.fetch(req, raw(slowBody) as never, ctx as never);
+    await vi.advanceTimersByTimeAsync(600);
+    const resp = await pending;
+
+    expect([resp.status, resp.headers.get("x-fortune-llm-answered")]).toEqual([
+      503,
+      "workers-ai",
+    ]);
+  });
+
+  it("answers from a JSON reply as the binding would", async () => {
+    const reply = () => Response.json({ response: "hello from the raw reply" });
+    const req = pinned("workers-ai");
+
+    const resp = await worker.fetch(req, raw(reply) as never, ctx as never);
+
+    expect(await resp.json()).toMatchObject({
+      content: [{ type: "text", text: "hello from the raw reply" }],
+    });
+  });
+
+  it("keeps the binding's own words for a spent quota, unnamed", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const spent = {
+      internalCode: 4006,
+      description: "you have used up your daily free allocation of 10,000 neurons",
+    };
+    const reply = () => Response.json(spent, { status: 429 });
+    const req = pinned("workers-ai");
+
+    const resp = await worker.fetch(req, raw(reply) as never, ctx as never);
+
+    expect(resp.headers.get("x-fortune-llm-answered")).toBeNull();
+    expect(console.error).toHaveBeenCalledWith(
+      "fortune-llm: tier workers-ai failed:",
+      `4006: ${spent.description}`,
+    );
+  });
+});
