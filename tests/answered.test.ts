@@ -194,6 +194,41 @@ describe("Workers AI, read from its raw response", () => {
     });
   });
 
+  it("streams a raw streamed reply", async () => {
+    const reply = () =>
+      new Response('data: {"response":"hello in a stream"}\n\ndata: [DONE]\n\n', {
+        headers: { "content-type": "text/event-stream" },
+      });
+    const req = pinned("workers-ai", { stream: true });
+
+    const resp = await worker.fetch(req, raw(reply) as never, ctx as never);
+
+    expect([resp.headers.get("x-fortune-llm-answered"), await resp.text()]).toEqual([
+      "workers-ai",
+      expect.stringContaining('"text":"hello in a stream"'),
+    ]);
+  });
+
+  it("answers a raw tool call", async () => {
+    const call = {
+      tool_calls: [
+        {
+          id: "call_1",
+          type: "function",
+          function: { name: "t", arguments: JSON.stringify({ city: "Paris" }) },
+        },
+      ],
+    };
+    const reply = () => Response.json(call);
+    const req = pinned("workers-ai", { tools });
+
+    const resp = await worker.fetch(req, raw(reply) as never, ctx as never);
+
+    expect(await resp.json()).toMatchObject({
+      content: [{ type: "tool_use", name: "t", input: { city: "Paris" } }],
+    });
+  });
+
   it("keeps the binding's own words for a spent quota, unnamed", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const spent = {

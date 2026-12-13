@@ -86,26 +86,29 @@ async function runReporting(
   return out.body;
 }
 
-/** The binding's own error for a failed reply, word for word. */
+/** The binding's error message and name for a failed reply. */
 async function inferenceError(res: Response): Promise<Error> {
   const content = await res.text();
   let message = content;
+  let name = "InferenceUpstreamError";
   try {
     const parsed = JSON.parse(content) as {
       internalCode?: number;
       description?: string;
+      name?: string;
       errors?: Array<{ code?: number; message?: string }>;
     };
     const first = parsed.errors?.[0];
     if (parsed.internalCode) {
       message = `${parsed.internalCode}: ${parsed.description}`;
+      name = parsed.name ?? name;
     } else if (first) {
       message = `${first.code}: ${first.message}`;
     }
   } catch {
     // Not JSON: the text itself, as the binding does.
   }
-  return Object.assign(new Error(message), { name: "InferenceUpstreamError" });
+  return Object.assign(new Error(message), { name });
 }
 
 export function flattenContent(content: AnthropicMessage["content"]): string {
