@@ -57,9 +57,19 @@ const cases: Array<[string, string, () => Response, Record<string, unknown>]> = 
     () => Response.json({ promptFeedback: { blockReason: "SAFETY" } }),
     {},
   ],
-  ["Groq puts an error in a 200", "groq", () => Response.json({ error: { message: "x" } }), {}],
+  [
+    "Groq puts an error in a 200",
+    "groq",
+    () => Response.json({ error: { message: "x" } }),
+    {},
+  ],
   ["Groq's body outlasts the limit", "groq", slowBody, {}],
-  ["Workers AI answers nothing to tools", "workers-ai", () => Response.json({}), { tools }],
+  [
+    "Workers AI answers nothing to tools",
+    "workers-ai",
+    () => Response.json({}),
+    { tools },
+  ],
 ];
 
 afterEach(() => {
@@ -72,7 +82,9 @@ describe("a tier whose provider answered, then failed here", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     vi.stubGlobal("fetch", vi.fn(async () => reply()));
 
-    const resp = await worker.fetch(pinned(route, extra), env as never, ctx as never);
+    const req = pinned(route, extra);
+
+    const resp = await worker.fetch(req, env as never, ctx as never);
 
     expect([resp.status, resp.headers.get("x-fortune-llm-answered")]).toEqual([
       503,
@@ -86,18 +98,30 @@ describe("paid Anthropic, whose errors come back as responses", () => {
 
   it("isn't named when it refuses the call", async () => {
     const refusal = { type: "error", error: { type: "rate_limit_error" } };
-    vi.stubGlobal("fetch", vi.fn(async () => Response.json(refusal, { status: 429 })));
+    const refuse = async () => Response.json(refusal, { status: 429 });
+    vi.stubGlobal("fetch", vi.fn(refuse));
 
-    const resp = await worker.fetch(pinned("anthropic"), paid as never, ctx as never);
+    const resp = await worker.fetch(
+      pinned("anthropic"),
+      paid as never,
+      ctx as never,
+    );
 
-    expect([resp.status, resp.headers.get("x-fortune-llm-answered")]).toEqual([429, null]);
+    expect([resp.status, resp.headers.get("x-fortune-llm-answered")]).toEqual([
+      429,
+      null,
+    ]);
   });
 
   it("is named when it answers", async () => {
     const reply = { type: "message", content: [{ type: "text", text: "hi" }] };
     vi.stubGlobal("fetch", vi.fn(async () => Response.json(reply)));
 
-    const resp = await worker.fetch(pinned("anthropic"), paid as never, ctx as never);
+    const resp = await worker.fetch(
+      pinned("anthropic"),
+      paid as never,
+      ctx as never,
+    );
 
     expect(resp.headers.get("x-fortune-llm-answered")).toBe("anthropic");
   });
