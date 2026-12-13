@@ -62,6 +62,7 @@ import {
 } from "./cache.js";
 import { saysSomething, synthesizeAnthropicSSE } from "./sse.js";
 import { holdUntilFirstWords } from "./stream-gate.js";
+import { onProviderAnswer } from "./answered.js";
 import { extractOutputSchema } from "./structured-output.js";
 import { schemaMismatch } from "./schema-check.js";
 import { RequestShapeError } from "./upstream-error.js";
@@ -580,13 +581,14 @@ type ChainResult =
       ok: false;
       errors: Array<{ tier: BackendKind; error: string }>;
       skipped: Array<{ tier: BackendKind; until: number }>;
+      answered: BackendKind[];
     };
 
 // Iterates `chain.tiers`, skipping circuit-open backends and catching per-tier
 // errors. On the first success, optionally caches the response body and
 // synthesizes SSE if `wantsStream`. Returns `{ ok: true, response }` on the
-// first successful tier, or `{ ok: false, errors, skipped }` once all tiers
-// are exhausted.
+// first successful tier, or `{ ok: false, errors, skipped, answered }`
+// once all tiers are exhausted.
 async function runChain(
   chain: RouteChain,
   env: Env,
@@ -604,6 +606,9 @@ async function runChain(
 ): Promise<ChainResult> {
   const errors: Array<{ tier: BackendKind; error: string }> = [];
   const skipped: Array<{ tier: BackendKind; until: number }> = [];
+  // Tiers whose provider answered: their quota is spent even when the reply
+  // is then refused here (empty, off schema, a stream with no words).
+  const answered: BackendKind[] = [];
   const clientTimeout = request.headers.get("x-stainless-timeout");
   const startedAt = Date.now();
   const deadline = startedAt + chainBudgetMs(env.CHAIN_TIME_LIMIT_MS, clientTimeout);
@@ -645,6 +650,9 @@ async function runChain(
         effectiveParsed,
         request,
         rawBody,
+        () => {
+          if (!answered.includes(tier)) answered.push(tier);
+        },
       );
       if (tier === "anthropic") {
         await rejectCappedPaid(resp);
@@ -652,7 +660,7 @@ async function runChain(
         await rejectEmptyReply(tier, resp);
         await rejectOffSchemaReply(tier, resp, effectiveParsed);
       }
-      const headers = routeHeaders(resp, tier, chain, errors, skipped);
+      const headers = routeHeaders(resp, tier, chain, errors, skipped, answered);
 
       // Only cache 200 JSON responses — SSE responses (which only appear
       // when caching was ineligible, i.e. !cacheEligible) skip this branch
@@ -704,7 +712,7 @@ async function runChain(
     }
   }
 
-  return { ok: false, errors, skipped };
+  return { ok: false, errors, skipped, answered };
 }
 
 /**
@@ -720,8 +728,15 @@ function invokeTimed(
   parsed: AnthropicMessagesRequest,
   request: Request,
   rawBody: string,
+  onAnswer: () => void,
 ): Promise<Response> {
-  if (tier === "anthropic") return invokeTier(tier, env, parsed, request, rawBody);
+  if (tier === "anthropic") {
+    // Anthropic's error replies come back as responses, not throws.
+    return invokeTier(tier, env, parsed, request, rawBody).then((resp) => {
+      if (resp.ok) onAnswer();
+      return resp;
+    });
+  }
   const own = longContext
     ? undefined
     : tierLimitMs(
@@ -734,6 +749,7 @@ function invokeTimed(
   return withTimeLimit(
     async (signal) => {
       const both = AbortSignal.any([signal, upstream.signal]);
+      onProviderAnswer(both, onAnswer);
       const resp = await invokeTier(tier, env, parsed, request, rawBody, both);
       if (!(resp.headers.get("content-type") ?? "").includes("text/event-stream")) {
         return resp;
@@ -758,8 +774,10 @@ function routeHeaders(
   chain: RouteChain,
   errors: Array<{ tier: BackendKind; error: string }>,
   skipped: Array<{ tier: BackendKind; until: number }>,
+  answered: BackendKind[],
 ): Headers {
   const headers = new Headers(resp.headers);
+  if (answered.length > 0) headers.set(ANSWERED_HEADER, answered.join(","));
   headers.set("x-fortune-llm-route", tier);
   headers.set("x-fortune-llm-chain", chain.tiers.join(","));
   headers.set("x-fortune-llm-reason", chain.reason);
@@ -802,11 +820,14 @@ async function storeAndRespond(
       streamMsg = JSON.parse(bodyText);
     } catch {
       statsEvents.push({ kind: "error" });
-      return jsonError(
+      const failed = jsonError(
         502,
         "upstream_error",
         `${tier} returned non-JSON body; cannot synthesize SSE stream`,
       );
+      const named = headers.get(ANSWERED_HEADER);
+      if (named) failed.headers.set(ANSWERED_HEADER, named);
+      return failed;
     }
   }
   const cacheEntry = {
@@ -892,6 +913,13 @@ async function rejectCappedPaid(resp: Response): Promise<void> {
 /** Shown to people by apps: plain, and true whatever the tiers say. */
 const BUSY_MESSAGE =
   "Every free model is busy or out right now. Try again in a few minutes.";
+/**
+ * The tiers whose provider answered this request, comma-separated, on every
+ * response the chain makes. A caller that budgets per tier keeps a tier
+ * counted when it is named here, even on a 503: its quota was spent.
+ */
+const ANSWERED_HEADER = "x-fortune-llm-answered";
+
 /** Shortest wait suggested in retry-after, in seconds. */
 const MIN_RETRY_AFTER_S = 60;
 
@@ -903,6 +931,7 @@ const MIN_RETRY_AFTER_S = 60;
 function chainExhaustedResponse(
   errors: Array<{ tier: BackendKind; error: string }>,
   skipped: Array<{ tier: BackendKind; until: number }>,
+  answered: BackendKind[],
   chain: RouteChain,
   statsEvents: StatsEvent[],
   flushStats: () => void,
@@ -923,6 +952,7 @@ function chainExhaustedResponse(
   if (skipped.length > 0) {
     headers["x-fortune-llm-skipped"] = formatSkippedHeader(skipped);
   }
+  if (answered.length > 0) headers[ANSWERED_HEADER] = answered.join(",");
   const capped = errors
     .map((e) => /capped until (\S+)/.exec(e.error)?.[1])
     .find((d) => d !== undefined);
@@ -1202,6 +1232,7 @@ export default {
     return chainExhaustedResponse(
       result.errors,
       result.skipped,
+      result.answered,
       chain,
       statsEvents,
       flushStats,
@@ -1474,7 +1505,7 @@ const EXPOSE_HEADERS =
   "x-fortune-llm-prior-errors, x-fortune-llm-skipped, x-fortune-llm-model, " +
   "x-fortune-llm-gemini-keys, x-fortune-llm-openrouter-models, " +
   "x-fortune-llm-cache, x-fortune-llm-cache-age-s, x-fortune-llm-rate-limit, " +
-  "x-fortune-llm-rate-scope, x-fortune-llm-byok";
+  "x-fortune-llm-rate-scope, x-fortune-llm-byok, " + ANSWERED_HEADER;
 
 /**
  * Names each failed tier with only the leading `<Label> <status>` part of its

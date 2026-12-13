@@ -27,6 +27,7 @@ import type {
 } from "./types.js";
 import { getOutputSchemaObject } from "./structured-output.js";
 import { RequestShapeError, UpstreamError } from "./upstream-error.js";
+import { providerAnswered } from "./answered.js";
 import {
   messageStartEvent,
   parseSseDataLine,
@@ -719,6 +720,7 @@ export async function callGemini(
     body: JSON.stringify(body),
     signal: opts.signal,
   });
+  if (upstream.ok) providerAnswered(opts.signal);
 
   if (!upstream.ok) {
     throw await UpstreamError.from("Gemini", upstream);
