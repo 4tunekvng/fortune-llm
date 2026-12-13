@@ -299,3 +299,28 @@ describe("schemaMismatch on shapes beyond the apps' schemas", () => {
     expect(miss).toBe("$.kids[0].kids[0].name is missing");
   });
 });
+
+describe("schemaMismatch on keys named like an object's own methods", () => {
+  const schema = {
+    type: "object",
+    properties: { a: { type: "string" } },
+    required: ["constructor"],
+    additionalProperties: { type: "number" },
+  };
+
+  it("checks an extra key named toString against the extra-values schema", () => {
+    // Act
+    const miss = schemaMismatch({ constructor: 1, toString: "no" }, schema);
+
+    // Assert
+    expect(miss).toBe("$.toString is string, expected number");
+  });
+
+  it("finds a required key named constructor missing", () => {
+    // Act
+    const miss = schemaMismatch({ a: "x" }, schema);
+
+    // Assert
+    expect(miss).toBe("$.constructor is missing");
+  });
+});

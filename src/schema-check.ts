@@ -203,7 +203,7 @@ function checkObject(
   const props = (schema.properties ?? {}) as Record<string, Schema>;
   const required = Array.isArray(schema.required) ? schema.required : [];
   for (const key of required) {
-    if (!(key in obj) && !hasDefault(props[String(key)])) {
+    if (!Object.hasOwn(obj, key) && !hasDefault(props[String(key)])) {
       return `${path}.${String(key)} is missing`;
     }
   }
@@ -213,7 +213,7 @@ function checkObject(
   const extraSchema =
     typeof extra === "object" && extra !== null ? (extra as Schema) : undefined;
   for (const [key, v] of Object.entries(obj)) {
-    const sub = key in props ? props[key] : extraSchema;
+    const sub = Object.hasOwn(props, key) ? props[key] : extraSchema;
     if (sub === undefined) continue;
     const miss = check(v, sub, root, `${path}.${key}`, depth + 1);
     if (miss) return miss;
