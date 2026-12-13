@@ -52,8 +52,63 @@ export interface AiBinding {
   run(
     model: string,
     input: unknown,
-    options?: { signal?: AbortSignal },
+    options?: { signal?: AbortSignal; returnRawResponse?: boolean },
   ): Promise<unknown>;
+}
+
+/**
+ * `ai.run`, reporting the model's answer when its 2xx status arrives rather
+ * than once the whole body is read, so a time limit that cuts a slow body
+ * still counts the tier as answered (fortune-llm#76). With
+ * `returnRawResponse` the binding hands back its response unread; this then
+ * does what the binding does next (workerd `ai-api.ts`): the JSON for a
+ * JSON reply, the body otherwise, and its error text on a failure, which
+ * the circuit breaker reads. A binding that returns the reply already read
+ * answered once it returns.
+ */
+async function runReporting(
+  ai: AiBinding,
+  model: string,
+  input: unknown,
+  signal: AbortSignal | undefined,
+): Promise<unknown> {
+  const out = await ai.run(model, input, {
+    ...(signal ? { signal } : {}),
+    returnRawResponse: true,
+  });
+  if (!(out instanceof Response)) {
+    providerAnswered(signal);
+    return out;
+  }
+  if (!out.ok || !out.body) throw await inferenceError(out);
+  providerAnswered(signal);
+  if (out.headers.get("content-type") === "application/json") return out.json();
+  return out.body;
+}
+
+/** The binding's error message and name for a failed reply. */
+async function inferenceError(res: Response): Promise<Error> {
+  const content = await res.text();
+  let message = content;
+  let name = "InferenceUpstreamError";
+  try {
+    const parsed = JSON.parse(content) as {
+      internalCode?: number;
+      description?: string;
+      name?: string;
+      errors?: Array<{ code?: number; message?: string }>;
+    };
+    const first = parsed.errors?.[0];
+    if (parsed.internalCode) {
+      message = `${parsed.internalCode}: ${parsed.description}`;
+      name = parsed.name ?? name;
+    } else if (first) {
+      message = `${first.code}: ${first.message}`;
+    }
+  } catch {
+    // Not JSON: the text itself, as the binding does.
+  }
+  return Object.assign(new Error(message), { name });
 }
 
 export function flattenContent(content: AnthropicMessage["content"]): string {
@@ -303,7 +358,6 @@ export async function callWorkersAi(
     ...buildWorkersAiInput(req),
     chat_template_kwargs: { enable_thinking: false },
   };
-  const options = signal ? { signal } : undefined;
   const wantsStream = Boolean(input.stream);
   const hasTools = Array.isArray(input.tools) && input.tools.length > 0;
 
@@ -312,12 +366,12 @@ export async function callWorkersAi(
   // re-encoder simple and avoids partial-JSON parsing in tool args.
   if (hasTools) {
     const nonStreamInput = { ...input, stream: false };
-    const raw = (await ai.run(
+    const raw = (await runReporting(
+      ai,
       model,
       nonStreamInput,
-      options,
+      signal,
     )) as WorkersAiChatResponse;
-    providerAnswered(signal);
 
     // Tool-silence detection. Opt-in via metadata.fortune_require_tools=true.
     // Gemma 4 26B A4B supports native tool calling, but consumers that need
@@ -355,8 +409,7 @@ export async function callWorkersAi(
     });
   }
 
-  const raw = await ai.run(model, input, options);
-  providerAnswered(signal);
+  const raw = await runReporting(ai, model, input, signal);
   if (wantsStream) {
     if (!(raw instanceof ReadableStream)) {
       throw new Error(`Workers AI did not return a stream for model ${model}`);
