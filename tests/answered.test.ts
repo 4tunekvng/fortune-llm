@@ -38,7 +38,7 @@ function pinned(route: string, extra: Record<string, unknown> = {}): Request {
   });
 }
 
-/** A 200 whose body arrives after Groq's 200 ms limit. */
+/** A 200 whose body arrives after Groq's 200 ms limit (fake timers). */
 function slowBody(): Response {
   const body = new ReadableStream({
     async start(c) {
@@ -63,7 +63,6 @@ const cases: Array<[string, string, () => Response, Record<string, unknown>]> = 
     () => Response.json({ error: { message: "x" } }),
     {},
   ],
-  ["Groq's body outlasts the limit", "groq", slowBody, {}],
   [
     "Workers AI answers nothing to tools",
     "workers-ai",
@@ -73,6 +72,7 @@ const cases: Array<[string, string, () => Response, Record<string, unknown>]> = 
 ];
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -91,6 +91,21 @@ describe("a tier whose provider answered, then failed here", () => {
       route,
     ]);
   });
+});
+
+it("names a tier whose body outlasts the time limit", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.stubGlobal("fetch", vi.fn(async () => slowBody()));
+
+  const pending = worker.fetch(pinned("groq"), env as never, ctx as never);
+  await vi.advanceTimersByTimeAsync(600);
+  const resp = await pending;
+
+  expect([resp.status, resp.headers.get("x-fortune-llm-answered")]).toEqual([
+    503,
+    "groq",
+  ]);
 });
 
 describe("paid Anthropic, whose errors come back as responses", () => {
@@ -124,5 +139,21 @@ describe("paid Anthropic, whose errors come back as responses", () => {
     );
 
     expect(resp.headers.get("x-fortune-llm-answered")).toBe("anthropic");
+  });
+
+  it("is named on the 502 when its JSON reply won't stream", async () => {
+    const broken = new Response("not json", {
+      headers: { "content-type": "application/json" },
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => broken));
+    const cached = { ...paid, CACHE_TTL_SECONDS: "60" };
+    const req = pinned("anthropic", { stream: true, temperature: 0 });
+
+    const resp = await worker.fetch(req, cached as never, ctx as never);
+
+    expect([resp.status, resp.headers.get("x-fortune-llm-answered")]).toEqual([
+      502,
+      "anthropic",
+    ]);
   });
 });

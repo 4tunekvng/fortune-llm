@@ -820,11 +820,14 @@ async function storeAndRespond(
       streamMsg = JSON.parse(bodyText);
     } catch {
       statsEvents.push({ kind: "error" });
-      return jsonError(
+      const failed = jsonError(
         502,
         "upstream_error",
         `${tier} returned non-JSON body; cannot synthesize SSE stream`,
       );
+      const named = headers.get(ANSWERED_HEADER);
+      if (named) failed.headers.set(ANSWERED_HEADER, named);
+      return failed;
     }
   }
   const cacheEntry = {
