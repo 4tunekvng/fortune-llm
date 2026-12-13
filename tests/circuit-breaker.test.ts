@@ -236,6 +236,18 @@ describe("tripDurationFor", () => {
     expect(tripDurationFor("Workers AI: neurons exhausted for today", HOUR)).toBe(HOUR);
   });
 
+  it("trips Workers AI's spent day for the window, not its capacity blip", () => {
+    const spent =
+      "3036: You have used up your daily free allocation of 10,000 neurons. " +
+      "Please upgrade to Cloudflare's Workers Paid plan if you would like to " +
+      "continue usage.";
+    const busy = "3040: Capacity temporarily exceeded, please try again.";
+
+    const trips = [spent, busy].map((m) => tripMsFor(new Error(m), HOUR));
+
+    expect(trips).toEqual([HOUR, 0]);
+  });
+
   it("trips a per-minute limit only as long as the provider says", () => {
     expect(
       tripDurationFor(

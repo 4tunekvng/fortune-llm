@@ -45,7 +45,10 @@ export interface CircuitState {
  *
  * True-positives:
  *   - Gemini:     "RESOURCE_EXHAUSTED", "429 Too Many Requests"
- *   - Workers AI: "rate limit", "quota exceeded", "neurons exhausted"
+ *   - Workers AI: "rate limit", "quota exceeded", "neurons exhausted", and
+ *     Cloudflare's documented 3036, "You have used up your daily free
+ *     allocation of 10,000 neurons" (3040, "Capacity temporarily exceeded",
+ *     is a passing blip and doesn't trip)
  *   - Generic:    "429", "quota", "rate limit exceeded"
  *
  * Not-tripped (returns false): timeouts, generic 5xx, network errors,
@@ -69,6 +72,7 @@ export function isQuotaError(error: unknown): boolean {
   if (msg.includes("too many requests")) return true;
   if (msg.includes("neurons exhausted")) return true;
   if (msg.includes("neuron limit")) return true;
+  if (msg.includes("free allocation")) return true;
 
   // HTTP 429 — match as a status token, not as a substring inside an
   // arbitrary number. We look for "429" preceded by start/space/colon
