@@ -110,7 +110,7 @@ describe("fetch handler with a structured request", () => {
     additionalProperties: false,
   };
 
-  function structuredRequest(): Request {
+  function structuredRequest(route?: string): Request {
     return new Request("https://gw.test/v1/messages", {
       method: "POST",
       headers: { "x-api-key": "gateway-token", "content-type": "application/json" },
@@ -119,9 +119,67 @@ describe("fetch handler with a structured request", () => {
         max_tokens: 64,
         messages: [{ role: "user", content: "read this letter" }],
         output_config: { format: { type: "json_schema", schema } },
+        ...(route ? { metadata: { fortune_route: route } } : {}),
       }),
     });
   }
+
+  const groqOnly = {
+    GATEWAY_TOKEN: "gateway-token",
+    GROQ_API_KEY: "gsk_test_key_123",
+    CACHE_TTL_SECONDS: "0",
+    RATE_LIMIT_PER_MIN: "0",
+  };
+  const groqReply = (content: string) => ({
+    id: "chatcmpl-1",
+    choices: [{ message: { role: "assistant", content } }],
+  });
+
+  it("names a tier whose reply it refused: its quota is spent", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(groqReply("prose"))));
+
+    const resp = await worker.fetch(
+      structuredRequest("groq"),
+      groqOnly as never,
+      ctx as never,
+    );
+
+    expect([resp.status, resp.headers.get("x-fortune-llm-answered")]).toEqual([
+      503,
+      "groq",
+    ]);
+  });
+
+  it("doesn't name a tier whose provider refused the call", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json({ error: { message: "slow down" } }, { status: 429 }),
+      ),
+    );
+
+    const resp = await worker.fetch(
+      structuredRequest("groq"),
+      groqOnly as never,
+      ctx as never,
+    );
+
+    expect([resp.status, resp.headers.get("x-fortune-llm-answered")]).toEqual([
+      503,
+      null,
+    ]);
+  });
+
+  it("names every tier that answered on the way to a reply", async () => {
+    const offSchema = groqReply('{"docType":"x"}');
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(offSchema)));
+    const ai = { run: async () => ({ response: '{"docType":"eob"}' }) };
+    const env = { ...groqOnly, AI: ai };
+
+    const resp = await worker.fetch(structuredRequest(), env as never, ctx as never);
+
+    expect(resp.headers.get("x-fortune-llm-answered")).toBe("groq,workers-ai");
+  });
 
   it("moves past a tier whose reply misses the schema", async () => {
     // Arrange: Groq answers an enum value outside the list (issue #28),
