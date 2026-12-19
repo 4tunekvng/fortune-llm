@@ -98,15 +98,17 @@ interface OpenAIChatResponse {
   error?: { message?: string; type?: string; code?: string };
 }
 
+interface OpenAIStreamToolCall {
+  index: number;
+  id?: string;
+  type?: string;
+  function?: { name?: string; arguments?: string };
+}
+
 interface OpenAIStreamDelta {
   role?: string;
   content?: string | null;
-  tool_calls?: Array<{
-    index: number;
-    id?: string;
-    type?: string;
-    function?: { name?: string; arguments?: string };
-  }>;
+  tool_calls?: OpenAIStreamToolCall[];
 }
 
 interface OpenAIStreamChunk {
@@ -414,27 +416,10 @@ export function streamOpenAIAsAnthropic(
       }
 
       function processFrame(frame: string) {
-        const payload = parseSseDataLine(frame);
-        if (!payload) return;
-        if (payload === "[DONE]") {
-          sawDone = true;
-          return;
-        }
-        let parsed: OpenAIStreamChunk;
-        try {
-          parsed = JSON.parse(payload) as OpenAIStreamChunk;
-        } catch {
-          return;
-        }
+        const parsed = parseChunk(frame);
+        if (!parsed) return;
         if (parsed.model) servedModel = parsed.model;
-
-        // Some providers (OpenRouter) emit usage on the final chunk in a
-        // top-level `usage` field; others put it on a separate trailing
-        // chunk with empty choices. Both are handled.
-        if (parsed.usage) {
-          if (typeof parsed.usage.prompt_tokens === "number") inputTokens = parsed.usage.prompt_tokens;
-          if (typeof parsed.usage.completion_tokens === "number") outputTokens = parsed.usage.completion_tokens;
-        }
+        if (parsed.usage) readUsage(parsed.usage);
 
         const choice = parsed.choices?.[0];
         if (!choice) return;
@@ -442,31 +427,57 @@ export function streamOpenAIAsAnthropic(
 
         const delta = choice.delta;
         if (!delta) return;
-
         if (typeof delta.content === "string" && delta.content.length > 0) {
-          outputTokens += Math.max(1, Math.ceil(delta.content.length / 4));
-          ghost ??= ghostThoughtFilter(servedModel);
-          writeText(ghost.push(delta.content));
+          writeContent(delta.content);
         }
+        if (Array.isArray(delta.tool_calls)) delta.tool_calls.forEach(writeToolCall);
+      }
 
-        if (Array.isArray(delta.tool_calls)) {
-          for (const tc of delta.tool_calls) {
-            const oaiIndex = typeof tc.index === "number" ? tc.index : 0;
-            const state = ensureToolBlock(oaiIndex, {
-              id: tc.id,
-              name: tc.function?.name,
-            });
-            const argsFragment = tc.function?.arguments;
-            if (typeof argsFragment === "string" && argsFragment.length > 0) {
-              state.argsBuf += argsFragment;
-              writeEvent("content_block_delta", {
-                type: "content_block_delta",
-                index: state.blockIndex,
-                delta: { type: "input_json_delta", partial_json: argsFragment },
-              });
-            }
-          }
+      /** The frame's chunk, or null for [DONE], an empty or a bad frame. */
+      function parseChunk(frame: string): OpenAIStreamChunk | null {
+        const payload = parseSseDataLine(frame);
+        if (!payload) return null;
+        if (payload === "[DONE]") {
+          sawDone = true;
+          return null;
         }
+        try {
+          return JSON.parse(payload) as OpenAIStreamChunk;
+        } catch {
+          return null;
+        }
+      }
+
+      // Some providers (OpenRouter) emit usage on the final chunk in a
+      // top-level `usage` field; others put it on a separate trailing
+      // chunk with empty choices. Both are handled.
+      function readUsage(usage: NonNullable<OpenAIStreamChunk["usage"]>) {
+        if (typeof usage.prompt_tokens === "number") inputTokens = usage.prompt_tokens;
+        if (typeof usage.completion_tokens === "number") {
+          outputTokens = usage.completion_tokens;
+        }
+      }
+
+      function writeContent(content: string) {
+        outputTokens += Math.max(1, Math.ceil(content.length / 4));
+        ghost ??= ghostThoughtFilter(servedModel);
+        writeText(ghost.push(content));
+      }
+
+      function writeToolCall(tc: OpenAIStreamToolCall) {
+        const oaiIndex = typeof tc.index === "number" ? tc.index : 0;
+        const state = ensureToolBlock(oaiIndex, {
+          id: tc.id,
+          name: tc.function?.name,
+        });
+        const argsFragment = tc.function?.arguments;
+        if (typeof argsFragment !== "string" || argsFragment.length === 0) return;
+        state.argsBuf += argsFragment;
+        writeEvent("content_block_delta", {
+          type: "content_block_delta",
+          index: state.blockIndex,
+          delta: { type: "input_json_delta", partial_json: argsFragment },
+        });
       }
     },
   });
