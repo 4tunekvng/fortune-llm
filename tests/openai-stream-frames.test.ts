@@ -18,7 +18,8 @@ const eventsOf = async (frames: string[]) => {
     .split("\n")
     .filter((line) => line.startsWith("data: "))
     .map((line) => line.slice(6))
-    .map((data) => data.replace(/msg_oai_\w+/g, "MSG").replace(/toolu_\w+/g, "TOOLU"));
+    .map((data) => data.replace(/msg_oai_\w+/g, "MSG"))
+    .map((data) => data.replace(/toolu_\w+/g, "TOOLU"));
 };
 
 describe("streamOpenAIAsAnthropic frame handling", () => {
@@ -72,7 +73,8 @@ describe("streamOpenAIAsAnthropic frame handling", () => {
       'data: {"choices":[{"index":0,"delta":{"tool_calls":[' +
         '{"function":{"arguments":""}}]}}]}',
       'data: {"choices":[{"index":0,"delta":{"tool_calls":[' +
-        '{"index":0,"id":"late","function":{"name":"late","arguments":"{\\"a\\""}}]}}]}',
+        '{"index":0,"id":"late",' +
+        '"function":{"name":"late","arguments":"{\\"a\\""}}]}}]}',
       'data: {"choices":[{"index":0,"delta":{"tool_calls":[' +
         '{"index":1,"id":"c2","function":{"name":"two","arguments":":1}"}},' +
         '{"index":0,"function":{"arguments":":1}"}}]}}]}',

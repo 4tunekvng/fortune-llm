@@ -452,7 +452,9 @@ export function streamOpenAIAsAnthropic(
       // top-level `usage` field; others put it on a separate trailing
       // chunk with empty choices. Both are handled.
       function readUsage(usage: NonNullable<OpenAIStreamChunk["usage"]>) {
-        if (typeof usage.prompt_tokens === "number") inputTokens = usage.prompt_tokens;
+        if (typeof usage.prompt_tokens === "number") {
+          inputTokens = usage.prompt_tokens;
+        }
         if (typeof usage.completion_tokens === "number") {
           outputTokens = usage.completion_tokens;
         }
