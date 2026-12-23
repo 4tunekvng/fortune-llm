@@ -68,6 +68,44 @@ describe("streamOpenAIAsAnthropic frame handling", () => {
     );
   });
 
+  it("names a tool call whose name comes after its first chunk", async () => {
+    const frames = [
+      'data: {"choices":[{"index":0,"delta":{"tool_calls":[' +
+        '{"index":0,"id":"call_1","type":"function","function":{"arguments":""}}]}}]}',
+      'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,' +
+        '"function":{"name":"get_weather","arguments":"{\\"city\\":\\"Lagos\\"}"}}]}}]}',
+      'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}',
+      "data: [DONE]",
+    ];
+
+    const events = await eventsOf(frames);
+
+    expect(events.slice(1, 3)).toEqual([
+      '{"type":"content_block_start","index":0,"content_block":' +
+        '{"type":"tool_use","id":"call_1","name":"get_weather","input":{}}}',
+      '{"type":"content_block_delta","index":0,"delta":' +
+        '{"type":"input_json_delta","partial_json":"{\\"city\\":\\"Lagos\\"}"}}',
+    ]);
+  });
+
+  it("opens a tool call that never gets a name when the stream ends", async () => {
+    const frames = [
+      'data: {"choices":[{"index":0,"delta":{"tool_calls":[' +
+        '{"index":0,"id":"c","function":{"arguments":"{}"}}]}}]}',
+      'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}',
+    ];
+
+    const events = await eventsOf(frames);
+
+    expect(events.slice(1, 4)).toEqual([
+      '{"type":"content_block_start","index":0,"content_block":' +
+        '{"type":"tool_use","id":"c","name":"","input":{}}}',
+      '{"type":"content_block_delta","index":0,"delta":' +
+        '{"type":"input_json_delta","partial_json":"{}"}}',
+      '{"type":"content_block_stop","index":0}',
+    ]);
+  });
+
   it("builds tool blocks from split, unnumbered and nameless chunks", async () => {
     const frames = [
       'data: {"choices":[{"index":0,"delta":{"tool_calls":[' +
@@ -86,7 +124,7 @@ describe("streamOpenAIAsAnthropic frame handling", () => {
 
     expect(events.slice(1)).toEqual([
       '{"type":"content_block_start","index":0,"content_block":' +
-        '{"type":"tool_use","id":"TOOLU","name":"","input":{}}}',
+        '{"type":"tool_use","id":"late","name":"late","input":{}}}',
       '{"type":"content_block_delta","index":0,' +
         '"delta":{"type":"input_json_delta","partial_json":"{\\"a\\""}}',
       '{"type":"content_block_start","index":1,"content_block":' +
