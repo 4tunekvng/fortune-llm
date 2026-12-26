@@ -215,7 +215,13 @@ export function synthesizeAnthropicSSE(message: AnthropicMessageResponse): Respo
       // hit case is microsecond-fast anyway so there's no UX benefit to
       // artificial chunking, and (b) splitting unicode safely adds
       // surface area without benefit.
-      message.content.forEach((block, index) => {
+      // Only text and tool calls are replayed, so number the blocks written:
+      // a skipped thinking block left a gap, and the SDK then dropped the
+      // answer's text.
+      const replayed = message.content.filter(
+        (block) => block.type === "text" || block.type === "tool_use",
+      );
+      replayed.forEach((block, index) => {
         if (block.type === "text") {
           writeEvent("content_block_start", {
             type: "content_block_start",
