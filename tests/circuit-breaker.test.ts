@@ -8,7 +8,7 @@ import {
   tripDurationFor,
   tripMsFor,
 } from "../src/circuit-breaker.js";
-import { UpstreamError } from "../src/upstream-error.js";
+import { RequestShapeError, UpstreamError } from "../src/upstream-error.js";
 
 class FakeKv {
   private store = new Map<string, { value: string; expiresAt: number | null }>();
@@ -72,6 +72,66 @@ describe("isQuotaError", () => {
     // "1429" or "4290" should not match
     expect(isQuotaError(new Error("processed 1429 tokens"))).toBe(false);
     expect(isQuotaError(new Error("response was 4290 bytes"))).toBe(false);
+  });
+});
+
+describe("isQuotaError pins each signal on its own", () => {
+  it.each([
+    "RESOURCE_EXHAUSTED",
+    "Quota hit",
+    "rate limit",
+    "rate-limit",
+    "RateLimit",
+    "Too Many Requests",
+    "neurons exhausted",
+    "neuron limit reached",
+    "used up your daily free allocation of 10,000 neurons",
+    "429",
+    "status: 429",
+    "(429)",
+    "[429]",
+    "code 429.",
+    "usage exceeded",
+    "daily cap exceeded",
+    "limit was exceeded",
+  ])("counts %j as quota", (message) => {
+    expect(isQuotaError(new Error(message))).toBe(true);
+  });
+
+  it.each([
+    "Capacity temporarily exceeded",
+    "exceeded",
+    "x429",
+    "429x",
+    "internal error",
+  ])("does not count %j as quota", (message) => {
+    expect(isQuotaError(new Error(message))).toBe(false);
+  });
+
+  it("reads a plain string thrown in place of an Error", () => {
+    expect(isQuotaError("quota")).toBe(true);
+  });
+
+  it("never counts a request-shape error, whatever it says", () => {
+    expect(isQuotaError(new RequestShapeError("quota rate limit 429"))).toBe(false);
+  });
+
+  it("answers an HTTP 429 by its status", () => {
+    expect(isQuotaError(new UpstreamError("groq", 429, "ok"))).toBe(true);
+  });
+
+  it("answers another HTTP status by its status, not its words", () => {
+    expect(isQuotaError(new UpstreamError("groq", 500, "quota"))).toBe(false);
+  });
+
+  it("reads an HTTP 403 by its wording when it names a quota", () => {
+    const error = new UpstreamError("gemini", 403, "RESOURCE_EXHAUSTED");
+    expect(isQuotaError(error)).toBe(true);
+  });
+
+  it("reads an HTTP 403 refusal with no quota words as no quota", () => {
+    expect(isQuotaError(new UpstreamError("gemini", 403, "permission denied")))
+      .toBe(false);
   });
 });
 
