@@ -284,6 +284,38 @@ describe("workersAiToAnthropicMessage", () => {
     expect(block.id).toMatch(/^toolu_./);
   });
 
+  it("counts the words of picture messages and tool calls when usage is missing", () => {
+    const msg = workersAiToAnthropicMessage(
+      { response: "ok" } as Parameters<typeof workersAiToAnthropicMessage>[0],
+      "claude-sonnet-5",
+      {
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: "x".repeat(4000) },
+              { type: "image_url", image_url: { url: "data:image/png;base64,AA" } },
+            ],
+          },
+          {
+            role: "assistant",
+            content: "",
+            tool_calls: [
+              {
+                id: "call_1",
+                type: "function",
+                function: { name: "write", arguments: "y".repeat(4000) },
+              },
+            ],
+          },
+        ],
+        max_tokens: 100,
+      },
+      WA_MODEL,
+    );
+    expect(msg.usage.input_tokens).toBeGreaterThanOrEqual(2000);
+  });
+
   it("coerces non-object tool_calls arguments to an empty object", () => {
     const msg = workersAiToAnthropicMessage(
       {

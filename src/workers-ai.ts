@@ -571,8 +571,19 @@ function safeJsonObject(s: string): Record<string, unknown> {
   }
 }
 
+// A picture message's content is a list of parts, whose length is the part
+// count, and a tool call's words sit in its arguments: count the text of each.
 function estimatePromptTokens(input: WorkersAiChatRequest): number {
-  const chars = input.messages.reduce((acc, m) => acc + (m.content?.length ?? 0), 0);
+  const chars = input.messages.reduce((acc, m) => {
+    const content = Array.isArray(m.content)
+      ? m.content.reduce((n, p) => n + (p.type === "text" ? p.text.length : 0), 0)
+      : (m.content?.length ?? 0);
+    const calls = (m.tool_calls ?? []).reduce(
+      (n, tc) => n + tc.function.name.length + (tc.function.arguments?.length ?? 0),
+      0,
+    );
+    return acc + content + calls;
+  }, 0);
   return Math.ceil(chars / 4);
 }
 
