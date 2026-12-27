@@ -268,6 +268,22 @@ describe("workersAiToAnthropicMessage", () => {
     ]);
   });
 
+  it("gives a tool call with no id one, as the streaming path does", () => {
+    const msg = workersAiToAnthropicMessage(
+      {
+        tool_calls: [
+          { type: "function", function: { name: "get", arguments: "{}" } },
+        ],
+      } as Parameters<typeof workersAiToAnthropicMessage>[0],
+      "claude-sonnet-5",
+      { messages: [{ role: "user", content: "call" }], max_tokens: 100 },
+      WA_MODEL,
+    );
+    const block = msg.content[0] as { type: string; id?: string };
+    expect(block.type).toBe("tool_use");
+    expect(block.id).toMatch(/^toolu_./);
+  });
+
   it("coerces non-object tool_calls arguments to an empty object", () => {
     const msg = workersAiToAnthropicMessage(
       {

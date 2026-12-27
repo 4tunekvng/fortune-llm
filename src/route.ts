@@ -292,5 +292,22 @@ function blockCharLength(block: AnthropicContentBlock): number {
   if (block.type === "text" && typeof (block as { text?: unknown }).text === "string") {
     return ((block as { text: string }).text).length;
   }
+  // An agent's turn carries most of its words in tool results (a whole file
+  // read back), so a flat 200 sent an 800,000-character result down the
+  // short-context chain with the fast tiers' time limit.
+  if (block.type === "tool_result") {
+    const content = (block as { content?: unknown }).content;
+    if (typeof content === "string") return content.length;
+    if (Array.isArray(content)) {
+      return (content as AnthropicContentBlock[]).reduce(
+        (sum, b) => sum + blockCharLength(b),
+        0,
+      );
+    }
+    return 0;
+  }
+  if (block.type === "tool_use") {
+    return JSON.stringify((block as { input?: unknown }).input ?? {}).length;
+  }
   return 200;
 }

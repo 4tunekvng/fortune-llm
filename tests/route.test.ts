@@ -312,6 +312,56 @@ describe("estimateInputTokens", () => {
     expect(n).toBe(11); // ceil((40 + 1) / 4)
   });
 
+  it("counts the text inside a tool result, string or blocks", () => {
+    const n = estimateInputTokens(
+      baseReq({
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "tool_result", tool_use_id: "t1", content: "abcd".repeat(100) },
+              {
+                type: "tool_result",
+                tool_use_id: "t2",
+                content: [{ type: "text", text: "abcd".repeat(50) }],
+              },
+            ],
+          },
+        ],
+      } as Partial<AnthropicMessagesRequest>),
+    );
+    expect(n).toBe(150); // (400 + 200) chars / 4
+  });
+
+  it("counts a tool call's input as its JSON", () => {
+    const input = { path: "a".repeat(390) };
+    const n = estimateInputTokens(
+      baseReq({
+        messages: [
+          {
+            role: "assistant",
+            content: [{ type: "tool_use", id: "t1", name: "read", input }],
+          },
+        ],
+      } as Partial<AnthropicMessagesRequest>),
+    );
+    expect(n).toBe(Math.ceil(JSON.stringify(input).length / 4));
+  });
+
+  it("sends a long tool result down the long-context chain", () => {
+    const longText = baseReq({ messages: [{ role: "user", content: "x".repeat(800_000) }] });
+    const longResult = baseReq({
+      messages: [
+        {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: "t1", content: "x".repeat(800_000) }],
+        },
+      ],
+    } as Partial<AnthropicMessagesRequest>);
+
+    expect(decideRoute(longResult).tiers).toEqual(decideRoute(longText).tiers);
+  });
+
   it("counts image blocks as the 200-char fallback (50 tokens each)", () => {
     const n = estimateInputTokens(
       baseReq({

@@ -37,6 +37,32 @@ export interface CircuitState {
   reason?: string;
 }
 
+/** Words that name a quota or rate limit outright, matched in lower case. */
+const QUOTA_WORDS = [
+  "resource_exhausted",
+  "quota",
+  "rate limit",
+  "rate-limit",
+  "ratelimit",
+  "too many requests",
+  "neurons exhausted",
+  "neuron limit",
+  "free allocation",
+];
+
+/**
+ * HTTP 429 as a status token, not a substring inside an arbitrary number:
+ * "429" preceded by start/space/colon/bracket and followed by
+ * end/space/colon/punctuation.
+ */
+const STATUS_429 = /(^|[\s:(\[])429($|[\s:,.\])])/;
+
+/**
+ * "exceeded" alone is ambiguous (could be "max_tokens exceeded"), so it
+ * counts only beside quota-ish context.
+ */
+const EXCEEDED_CONTEXT = ["limit", "daily", "usage"];
+
 /**
  * Decide whether a thrown error signals quota or rate-limit exhaustion
  * (vs. a transient 5xx / network blip). A provider HTTP error answers by
@@ -61,31 +87,10 @@ export function isQuotaError(error: unknown): boolean {
   // refusal, so only its wording decides.
   if (error instanceof UpstreamError && error.status !== 403) return error.status === 429;
   const msg = (error instanceof Error ? error.message : String(error ?? "")).toLowerCase();
-  if (!msg) return false;
-
-  // Explicit quota / rate-limit signals
-  if (msg.includes("resource_exhausted")) return true;
-  if (msg.includes("quota")) return true;
-  if (msg.includes("rate limit")) return true;
-  if (msg.includes("rate-limit")) return true;
-  if (msg.includes("ratelimit")) return true;
-  if (msg.includes("too many requests")) return true;
-  if (msg.includes("neurons exhausted")) return true;
-  if (msg.includes("neuron limit")) return true;
-  if (msg.includes("free allocation")) return true;
-
-  // HTTP 429 — match as a status token, not as a substring inside an
-  // arbitrary number. We look for "429" preceded by start/space/colon
-  // and followed by end/space/colon/punctuation.
-  if (/(^|[\s:(\[])429($|[\s:,.\])])/.test(msg)) return true;
-
-  // "exceeded" alone is ambiguous (could be "max_tokens exceeded"). Pair
-  // it with quota-ish context.
-  if (msg.includes("exceeded") && (msg.includes("limit") || msg.includes("daily") || msg.includes("usage"))) {
-    return true;
-  }
-
-  return false;
+  return QUOTA_WORDS.some((word) => msg.includes(word))
+    || STATUS_429.test(msg)
+    || (msg.includes("exceeded")
+      && EXCEEDED_CONTEXT.some((word) => msg.includes(word)));
 }
 
 /**

@@ -292,7 +292,6 @@ export function streamOpenAIAsAnthropic(
       // maintain a separate map.
       let textBlockIndex: number | null = null;
       let nextBlockIndex = 0;
-      let emittedToolUse = false;
       let finishReason: string | undefined;
       // A stream that ends with neither [DONE] nor a finish reason was cut.
       let sawDone = false;
@@ -300,11 +299,14 @@ export function streamOpenAIAsAnthropic(
       let outputTokens = 0;
       let streamError = false;
 
+      // A tool block opens once its name is known, since Anthropic sends
+      // the name only in content_block_start; argument pieces that come
+      // first wait in `pending`.
       interface ToolCallState {
-        blockIndex: number;
-        id: string;
-        name: string;
-        argsBuf: string;
+        blockIndex: number | null;
+        id?: string;
+        name?: string;
+        pending: string;
         stopped: boolean;
       }
       const toolByIndex = new Map<number, ToolCallState>();
@@ -316,7 +318,7 @@ export function streamOpenAIAsAnthropic(
       // stops the tool blocks before it opens (fortune-llm#72).
       const stopToolBlocks = () => {
         for (const state of toolByIndex.values()) {
-          if (state.stopped) continue;
+          if (state.stopped || state.blockIndex === null) continue;
           state.stopped = true;
           writeEvent("content_block_stop", {
             type: "content_block_stop", index: state.blockIndex,
@@ -352,33 +354,46 @@ export function streamOpenAIAsAnthropic(
         textBlockIndex = null;
       };
 
+      const writeArgs = (index: number, partial: string) => {
+        writeEvent("content_block_delta", {
+          type: "content_block_delta",
+          index,
+          delta: { type: "input_json_delta", partial_json: partial },
+        });
+      };
+
+      /** Writes the block's start and any arguments that waited; a call
+       *  that never got a name opens with an empty one at the stream's end. */
+      function openToolBlock(state: ToolCallState) {
+        if (state.blockIndex !== null) return;
+        // Close the text block before opening the first tool block to
+        // keep Anthropic's content_block ordering well-formed.
+        closeTextBlock();
+        state.blockIndex = nextBlockIndex++;
+        const id = state.id ?? `toolu_${randomId()}`;
+        writeEvent("content_block_start", {
+          type: "content_block_start",
+          index: state.blockIndex,
+          content_block: { type: "tool_use", id, name: state.name ?? "", input: {} },
+        });
+        if (state.pending) writeArgs(state.blockIndex, state.pending);
+        state.pending = "";
+      }
+
       const ensureToolBlock = (
         oaiIndex: number,
         meta: { id?: string; name?: string },
       ): ToolCallState => {
         let state = toolByIndex.get(oaiIndex);
-        if (state) {
-          // Update id/name if they arrived in a later chunk (rare but
-          // some providers split the metadata across multiple deltas).
-          if (meta.id && !state.id) state.id = meta.id;
-          if (meta.name && !state.name) state.name = meta.name;
-          return state;
+        if (!state) {
+          state = { blockIndex: null, pending: "", stopped: false };
+          toolByIndex.set(oaiIndex, state);
         }
-        // Close the text block before opening the first tool block to
-        // keep Anthropic's content_block ordering well-formed.
-        closeTextBlock();
-        const id = meta.id ?? `toolu_${randomId()}`;
-        const name = meta.name ?? "";
-        state = {
-          blockIndex: nextBlockIndex++, id, name, argsBuf: "", stopped: false,
-        };
-        toolByIndex.set(oaiIndex, state);
-        emittedToolUse = true;
-        writeEvent("content_block_start", {
-          type: "content_block_start",
-          index: state.blockIndex,
-          content_block: { type: "tool_use", id, name, input: {} },
-        });
+        // Some providers send the id or name in a later chunk than the
+        // call's first one (fortune-llm bug sweep, 2026-12-23).
+        if (meta.id && !state.id) state.id = meta.id;
+        if (meta.name && !state.name) state.name = meta.name;
+        if (state.name) openToolBlock(state);
         return state;
       };
 
@@ -392,14 +407,15 @@ export function streamOpenAIAsAnthropic(
         writeApiError(writeEvent, `${providerLabel} stream failed`);
       } finally {
         const cut = !sawDone && finishReason === undefined;
-        const toolCalls = emittedToolUse ? 1 : 0;
+        const toolCalls = toolByIndex.size > 0 ? 1 : 0;
         const stopReason = cut ? null : openAIStopReason(finishReason, toolCalls);
         if (!streamError && stopReason === null) {
           // Already streaming, so no other tier can take over: end on an
           // error the caller sees and retries, not on a clean stop.
           writeUnfinished(writeEvent, providerLabel, finishReason);
         } else if (!streamError) {
-          // Close any open blocks.
+          // Close any open blocks, opening a call that never got a name.
+          toolByIndex.forEach(openToolBlock);
           stopToolBlocks();
           closeTextBlock();
 
@@ -474,12 +490,8 @@ export function streamOpenAIAsAnthropic(
         });
         const argsFragment = tc.function?.arguments;
         if (typeof argsFragment !== "string" || argsFragment.length === 0) return;
-        state.argsBuf += argsFragment;
-        writeEvent("content_block_delta", {
-          type: "content_block_delta",
-          index: state.blockIndex,
-          delta: { type: "input_json_delta", partial_json: argsFragment },
-        });
+        if (state.blockIndex === null) state.pending += argsFragment;
+        else writeArgs(state.blockIndex, argsFragment);
       }
     },
   });

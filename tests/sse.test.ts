@@ -70,6 +70,23 @@ describe("synthesizeAnthropicSSE", () => {
     ]);
   });
 
+  it("numbers blocks from 0 when a thinking block it doesn't replay comes first", async () => {
+    const withThinking = {
+      ...plainText,
+      content: [
+        { type: "thinking", thinking: "hmm", signature: "sig" },
+        { type: "text", text: "Hello" },
+      ],
+    } as unknown as AnthropicMessageResponse;
+
+    const events = await drainSSE(synthesizeAnthropicSSE(withThinking));
+
+    const indexes = events
+      .filter((e) => e.event.startsWith("content_block"))
+      .map((e) => (e.data as { index: number }).index);
+    expect(indexes).toEqual([0, 0, 0]);
+  });
+
   it("message_start carries the message envelope with empty content", async () => {
     const events = await drainSSE(synthesizeAnthropicSSE(plainText));
     const ms = events[0]?.data as { message: { id: string; model: string; content: unknown[]; usage: { input_tokens: number } } };

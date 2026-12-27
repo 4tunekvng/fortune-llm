@@ -545,7 +545,9 @@ export function toAnthropicContent(
     if (!tc.function) continue;
     content.push({
       type: "tool_use",
-      id: tc.id,
+      // The next turn's tool_result points at this id; the streaming path
+      // already makes one when the provider sends none.
+      id: tc.id || `toolu_${randomId()}`,
       name: tc.function.name,
       input: safeJsonObject(tc.function.arguments),
     });

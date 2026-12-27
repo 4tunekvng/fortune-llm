@@ -55,4 +55,14 @@ describe("StatsDO.getStats", () => {
       },
     });
   });
+
+  it("answers with an ordinary object, the only kind the runtime sends", async () => {
+    const stats = statsWith({
+      per_consumer: [{ consumer: "maestro", metric: "requests", count: 1 }],
+    });
+
+    const { per_consumer } = await stats.getStats();
+
+    expect(Object.getPrototypeOf(per_consumer)).toBe(Object.prototype);
+  });
 });
