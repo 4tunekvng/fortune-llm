@@ -75,7 +75,7 @@ fi
 # T2 — /stats returns a sane shape
 # ────────────────────────────────────────────────────────────────
 T2=$WORK/t2; mkdir -p "$T2"
-curl -sS "$GATEWAY/stats" > "$T2/body"
+curl -sS "$GATEWAY/stats" -H "x-api-key: $TOKEN" > "$T2/body"
 has_totals=$(python3 -c "import json;d=json.load(open('$T2/body'));print('requests' in d.get('totals',{}))" 2>/dev/null)
 if [[ "$has_totals" == "True" ]]; then
   reqs=$(python3 -c "import json;print(json.load(open('$T2/body'))['totals']['requests'])" 2>/dev/null)

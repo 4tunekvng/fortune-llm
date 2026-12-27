@@ -309,7 +309,9 @@ export class StatsDO extends DurableObject {
       slot.per_tier[r.tier] = { ok: r.ok, fail: r.fail };
     }
 
-    return { date, totals, per_tier, per_consumer };
+    // An ordinary copy: the runtime refuses to send an object with no
+    // prototype to the Worker, so /stats answered 500 (DataCloneError).
+    return { date, totals, per_tier, per_consumer: { ...per_consumer } };
   }
 
   /**
