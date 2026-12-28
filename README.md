@@ -341,4 +341,4 @@ GATEWAY_TOKEN=... npm run replay -- --mode pinned --tiers gemini,openrouter
 
 ## License
 
-MIT.
+MIT. See [LICENSE](LICENSE).
