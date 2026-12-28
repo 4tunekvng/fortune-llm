@@ -316,6 +316,23 @@ describe("workersAiToAnthropicMessage", () => {
     expect(msg.usage.input_tokens).toBeGreaterThanOrEqual(2000);
   });
 
+  it("still answers when an earlier tool call carries no name and usage is missing", () => {
+    const call = { id: "call_1", type: "function", function: { arguments: "{}" } };
+    const request = {
+      messages: [{ role: "assistant", content: "", tool_calls: [call] }],
+      max_tokens: 100,
+    } as unknown as Parameters<typeof workersAiToAnthropicMessage>[2];
+
+    const msg = workersAiToAnthropicMessage(
+      { response: "ok" } as Parameters<typeof workersAiToAnthropicMessage>[0],
+      "claude-sonnet-5",
+      request,
+      WA_MODEL,
+    );
+
+    expect(msg.usage.input_tokens).toBe(1);
+  });
+
   it("coerces non-object tool_calls arguments to an empty object", () => {
     const msg = workersAiToAnthropicMessage(
       {

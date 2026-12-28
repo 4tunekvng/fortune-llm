@@ -579,7 +579,7 @@ function estimatePromptTokens(input: WorkersAiChatRequest): number {
       ? m.content.reduce((n, p) => n + (p.type === "text" ? p.text.length : 0), 0)
       : (m.content?.length ?? 0);
     const calls = (m.tool_calls ?? []).reduce(
-      (n, tc) => n + tc.function.name.length + (tc.function.arguments?.length ?? 0),
+      (n, tc) => n + (tc.function?.name?.length ?? 0) + (tc.function?.arguments?.length ?? 0),
       0,
     );
     return acc + content + calls;
