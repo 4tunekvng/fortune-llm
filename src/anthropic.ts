@@ -34,6 +34,15 @@ const RESERVED_METADATA_KEYS = [
 // temperature-0 cache heuristic, so they are dropped only on this hop.
 const SAMPLING_KEYS = ["temperature", "top_p", "top_k"];
 
+// Headers about the gateway's own Anthropic account, or the connection to
+// Anthropic, never go back to a caller (fortune-llm#82). Rate-limit and
+// retry-after headers stay: SDK clients read them to back off.
+const HIDDEN_RESPONSE_HEADERS = [
+  "alt-svc",
+  "anthropic-organization-id",
+  "set-cookie",
+];
+
 export async function forwardToAnthropic(
   request: Request,
   rawBody: string,
@@ -69,8 +78,7 @@ export async function forwardToAnthropic(
   // Stream the response straight back. fetch() in Workers preserves the
   // chunked / SSE shape — we don't have to do anything special.
   const respHeaders = new Headers(upstream.headers);
-  // Strip CORS-y bits we don't want to leak.
-  respHeaders.delete("alt-svc");
+  for (const name of HIDDEN_RESPONSE_HEADERS) respHeaders.delete(name);
   return new Response(upstream.body, {
     status: upstream.status,
     statusText: upstream.statusText,

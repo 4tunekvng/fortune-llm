@@ -1,5 +1,5 @@
-import { describe, it, expect } from "vitest";
-import { scrubForAnthropic } from "../src/anthropic.js";
+import { describe, it, expect, vi, afterEach } from "vitest";
+import { forwardToAnthropic, scrubForAnthropic } from "../src/anthropic.js";
 
 describe("scrubForAnthropic", () => {
   it("strips metadata.fortune_route, leaves other fields intact", () => {
@@ -186,5 +186,36 @@ describe("scrubForAnthropic", () => {
     });
 
     expect(scrubForAnthropic(body)).toBe(body);
+  });
+});
+
+describe("forwardToAnthropic response headers", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("hides the gateway's account id and cookies, keeps rate limits", async () => {
+    const upstreamHeaders = new Headers({
+      "content-type": "application/json",
+      "request-id": "req_1",
+      "anthropic-organization-id": "org-secret",
+      "set-cookie": "__cf_bm=abc; path=/",
+      "alt-svc": 'h3=":443"',
+      "anthropic-ratelimit-requests-remaining": "49",
+      "retry-after": "3",
+    });
+    vi.stubGlobal("fetch", async () =>
+      new Response("{}", { status: 200, headers: upstreamHeaders }),
+    );
+    const request = new Request("https://gw.example/v1/messages", {
+      method: "POST",
+    });
+
+    const res = await forwardToAnthropic(request, "{}", "sk-test");
+
+    expect(res.headers.get("anthropic-organization-id")).toBeNull();
+    expect(res.headers.get("set-cookie")).toBeNull();
+    expect(res.headers.get("alt-svc")).toBeNull();
+    expect(res.headers.get("request-id")).toBe("req_1");
+    expect(res.headers.get("anthropic-ratelimit-requests-remaining")).toBe("49");
+    expect(res.headers.get("retry-after")).toBe("3");
   });
 });
