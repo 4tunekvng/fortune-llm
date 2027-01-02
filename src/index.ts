@@ -619,25 +619,16 @@ async function runChain(
     const tier = chain.tiers[i];
     if (!tier) continue;
 
-    // Skip tiers whose circuit is open. Anthropic is never circuit-
-    // gated — it's opt-in and paid; if the user explicitly asked for
-    // it, give it through regardless. A circuit trips only on the shared
-    // key's failures (tripOnQuota), so a caller's own key still goes.
-    if (tier !== "anthropic" && !usesCallerKey(request.headers, tier)) {
-      const state: CircuitState = await getCircuitState(tier, env.CIRCUIT);
-      if (state.open && typeof state.until === "number") {
-        skipped.push({ tier, until: state.until });
-        continue;
-      }
+    const until = await circuitOpenUntil(tier, request, env);
+    if (until !== undefined) {
+      skipped.push({ tier, until });
+      continue;
     }
 
     const left = deadline - Date.now();
-    if (tier !== "anthropic" && left <= 0) {
-      errors.push({ tier, error: `${tier} not tried: time budget spent` });
-      continue;
-    }
-    if (tier === "anthropic" && !paidHasTime(callerLeaves, Date.now())) {
-      errors.push({ tier, error: "anthropic not tried: caller about to give up" });
+    const notTried = whyNotTried(tier, left, callerLeaves);
+    if (notTried) {
+      errors.push({ tier, error: notTried });
       continue;
     }
 
@@ -654,52 +645,20 @@ async function runChain(
           if (!answered.includes(tier)) answered.push(tier);
         },
       );
-      if (tier === "anthropic") {
-        await rejectCappedPaid(resp);
-      } else {
-        await rejectEmptyReply(tier, resp);
-        await rejectOffSchemaReply(tier, resp, effectiveParsed);
-      }
+      await rejectUnusableReply(tier, resp, effectiveParsed);
       const headers = routeHeaders(resp, tier, chain, errors, skipped, answered);
-
-      // Only cache 200 JSON responses — SSE responses (which only appear
-      // when caching was ineligible, i.e. !cacheEligible) skip this branch
-      // and stream through normally.
-      if (
-        cacheEligible &&
-        cacheKey &&
-        resp.status === 200 &&
-        (resp.headers.get("content-type") ?? "").includes("application/json")
-      ) {
-        const response = await storeAndRespond(resp, headers, tier, {
-          env,
-          cacheKey,
-          wantsStream,
-          cacheStub,
-          cacheTtl,
-          statsEvents,
-        });
-        flushStats();
-        return { ok: true, response };
-      }
-
-      if (cacheEligible) {
-        headers.set("x-fortune-llm-cache", "miss-skip");
-        statsEvents.push({ kind: "cache_miss" });
-      }
-      statsEvents.push({ kind: "tier_ok", tier });
-      flushStats();
-      if (wantsStream && effectiveParsed.stream !== true && isJson200(resp)) {
-        return { ok: true, response: await streamWholeReply(resp, headers) };
-      }
-      return {
-        ok: true,
-        response: new Response(resp.body, {
-          status: resp.status,
-          statusText: resp.statusText,
-          headers,
-        }),
-      };
+      const response = await tierResponse(resp, tier, headers, {
+        env,
+        effectiveParsed,
+        cacheEligible,
+        cacheKey,
+        wantsStream,
+        cacheStub,
+        cacheTtl,
+        statsEvents,
+        flushStats,
+      });
+      return { ok: true, response };
     } catch (err) {
       const msg = errorMessage(err);
       console.error(`fortune-llm: tier ${tier} failed:`, msg);
@@ -713,6 +672,107 @@ async function runChain(
   }
 
   return { ok: false, errors, skipped, answered };
+}
+
+/**
+ * When a tier's circuit is open, the time it reopens. Anthropic is never
+ * circuit-gated — it's opt-in and paid; if the user explicitly asked for
+ * it, give it through regardless. A circuit trips only on the shared key's
+ * failures (tripOnQuota), so a caller's own key still goes.
+ */
+async function circuitOpenUntil(
+  tier: BackendKind,
+  request: Request,
+  env: Env,
+): Promise<number | undefined> {
+  if (tier === "anthropic" || usesCallerKey(request.headers, tier)) return undefined;
+  const state: CircuitState = await getCircuitState(tier, env.CIRCUIT);
+  return state.open && typeof state.until === "number" ? state.until : undefined;
+}
+
+/** Why a tier is not called at all for lack of time, if it is not. */
+function whyNotTried(
+  tier: BackendKind,
+  left: number,
+  callerLeaves: number | undefined,
+): string | undefined {
+  if (tier !== "anthropic") {
+    return left <= 0 ? `${tier} not tried: time budget spent` : undefined;
+  }
+  return paidHasTime(callerLeaves, Date.now())
+    ? undefined
+    : "anthropic not tried: caller about to give up";
+}
+
+/** Throws when a tier's reply can't be handed on, so the chain moves on. */
+async function rejectUnusableReply(
+  tier: BackendKind,
+  resp: Response,
+  parsed: AnthropicMessagesRequest,
+): Promise<void> {
+  if (tier === "anthropic") {
+    await rejectCappedPaid(resp);
+    return;
+  }
+  await rejectEmptyReply(tier, resp);
+  await rejectOffSchemaReply(tier, resp, parsed);
+}
+
+/**
+ * The response for a tier that answered. Only 200 JSON replies are cached:
+ * SSE replies (which only appear when caching was ineligible, i.e.
+ * !cacheEligible) skip the store and stream through normally.
+ */
+async function tierResponse(
+  resp: Response,
+  tier: BackendKind,
+  headers: Headers,
+  opts: {
+    env: Env;
+    effectiveParsed: AnthropicMessagesRequest;
+    cacheEligible: boolean;
+    cacheKey: string | null;
+    wantsStream: boolean;
+    cacheStub: CacheDOStub | null;
+    cacheTtl: number;
+    statsEvents: StatsEvent[];
+    flushStats: () => void;
+  },
+): Promise<Response> {
+  const { env, effectiveParsed, cacheEligible, cacheKey, wantsStream } = opts;
+  const { cacheStub, cacheTtl, statsEvents, flushStats } = opts;
+  if (
+    cacheEligible &&
+    cacheKey &&
+    resp.status === 200 &&
+    (resp.headers.get("content-type") ?? "").includes("application/json")
+  ) {
+    const response = await storeAndRespond(resp, headers, tier, {
+      env,
+      cacheKey,
+      wantsStream,
+      cacheStub,
+      cacheTtl,
+      statsEvents,
+    });
+    flushStats();
+    return response;
+  }
+
+  if (cacheEligible) {
+    headers.set("x-fortune-llm-cache", "miss-skip");
+    statsEvents.push({ kind: "cache_miss" });
+  }
+  statsEvents.push({ kind: "tier_ok", tier });
+  flushStats();
+  if (wantsStream && effectiveParsed.stream !== true && isJson200(resp)) {
+    return streamWholeReply(resp, headers);
+  }
+  return new Response(resp.body, {
+    status: resp.status,
+    statusText: resp.statusText,
+    headers,
+  });
 }
 
 /**

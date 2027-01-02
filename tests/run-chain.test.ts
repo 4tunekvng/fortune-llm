@@ -602,4 +602,71 @@ describe("runChain through the fetch handler", () => {
     expect(await resp.text()).toContain("hello from workers ai");
     expect(signals[0]?.aborted).toBe(true);
   });
+
+  it("labels a cacheable reply it will not store miss-skip", async () => {
+    // Arrange: a paid 400 is passed through, never cached.
+    const bad = {
+      type: "error",
+      error: { type: "invalid_request_error", message: "max_tokens: too large" },
+    };
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(bad, { status: 400 })));
+    const kv = new MapKv();
+    const env = makeEnv(kv, { ANTHROPIC_API_KEY: "sk-ant-test" });
+    const req = messagesRequest({
+      metadata: { fortune_route: "anthropic", fortune_cache: true },
+    });
+
+    // Act
+    const resp = await worker.fetch(req, env as never, ctx as never);
+
+    // Assert
+    expect(resp.status).toBe(400);
+    expect(resp.headers.get("x-fortune-llm-cache")).toBe("miss-skip");
+    expect(resp.headers.get("x-fortune-llm-route")).toBe("anthropic");
+    expect(cachedKeys(kv)).toEqual([]);
+  });
+
+  it("does not start paid Anthropic when the caller is about to go", async () => {
+    // Arrange: the caller's SDK waits 5 s, under the paid tier's floor.
+    const fetchMock = vi.fn(async () => Response.json({}));
+    vi.stubGlobal("fetch", fetchMock);
+    const env = makeEnv(new MapKv(), { ANTHROPIC_API_KEY: "sk-ant-test" });
+    const req = messagesRequest(
+      { metadata: { fortune_route: "anthropic" } },
+      { "x-stainless-timeout": "5" },
+    );
+
+    // Act
+    const resp = await worker.fetch(req, env as never, ctx as never);
+
+    // Assert
+    expect(resp.status).toBe(503);
+    expect(await resp.text()).toContain("anthropic (anthropic not tried)");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("names a free tier left untried once the time budget is spent", async () => {
+    // Arrange: groq hangs past the whole budget.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        (_url: string, init: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init.signal?.addEventListener("abort", () =>
+              reject(new Error("aborted")),
+            );
+          }),
+      ),
+    );
+    const run = vi.fn(async () => ({ response: "unused" }));
+    const env = makeEnv(new MapKv(), { CHAIN_TIME_LIMIT_MS: "50", AI: { run } });
+
+    // Act
+    const resp = await worker.fetch(messagesRequest(), env as never, ctx as never);
+
+    // Assert
+    expect(resp.status).toBe(503);
+    expect(await resp.text()).toContain("workers-ai (workers-ai not tried)");
+    expect(run).not.toHaveBeenCalled();
+  });
 });
